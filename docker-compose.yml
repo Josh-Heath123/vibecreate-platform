@@ -1,0 +1,21 @@
+# Local development services. Credentials come from .env (see .env.example);
+# the defaults below are for local use only.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vibecreate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vibecreate}
+      POSTGRES_DB: ${POSTGRES_DB:-vibecreate}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres-data:
