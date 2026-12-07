@@ -1,0 +1,58 @@
+[project]
+name = "vibecreate"
+version = "0.1.0"
+description = "VibeCreate back end: AI-assisted product engineering platform."
+authors = [
+    { name = "Joshua Heath", email = "209814038+Josh-Heath123@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.2",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "import-linter>=2.17",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+
+[tool.importlinter]
+root_package = "vibecreate"
+
+[[tool.importlinter.contracts]]
+name = "Core does not import packs, catalog or api"
+type = "forbidden"
+source_modules = ["vibecreate.core"]
+forbidden_modules = ["vibecreate.packs", "vibecreate.catalog", "vibecreate.api"]
+
+[[tool.importlinter.contracts]]
+name = "Packs are independent of each other"
+type = "independence"
+modules = ["vibecreate.packs.*"]

@@ -1,0 +1,1 @@
+"""Firmware capability pack."""
