@@ -1,6 +1,6 @@
 # Capability pack interface
 
-Status: draft v0.2 (TASK-0003). Finalised in Phase 1. Decisions: ADR-0006, ADR-0007.
+Status: draft v0.3 (TASK-0004: generators). Finalised in Phase 1. Decisions: ADR-0006, ADR-0007.
 
 A capability pack is a Python package under `src/vibecreate/packs/<name>/` that
 registers its capabilities through one function:
@@ -8,6 +8,9 @@ registers its capabilities through one function:
 ```python
 def register(registrar: PackRegistrar) -> None: ...
 ```
+
+A pack may take extra keyword arguments with defaults for user configuration; the fdm pack
+takes `profiles` (its printer profiles, loaded from JSON files).
 
 `PackRegistrar` is obtained with `registry.for_pack("<name>")`. Every registration it
 makes is stamped with the pack name, so findings and errors can name the pack.
@@ -24,10 +27,50 @@ Registering a name that already exists is an error at registration time.
 | `net_type(name, member_port_types, propagation=..., coupled_properties=(), validator=None)` | A net type and optional validator over all members |
 | `compatibility_rule(port_type_a, port_type_b, rule)` | A rule for an unordered pair of port types |
 | `validator(name, fn)` | A whole-model validator: `fn(version, ctx) -> list[Finding]` |
+| `generator(name, spec)` | A generator (below), found by core by name |
 
 Rules receive a read-only context (`ConnectionContext`: the connection, both components,
 both ports and their specs, the version; `NetContext` similarly for nets). Rules only run
 on ports that already passed their property spec.
+
+## Generators (implemented, TASK-0004)
+
+A `GeneratorSpec` (`core/packs/generators.py`) has three pure parts:
+
+| Part | Signature | Does |
+| --- | --- | --- |
+| `read` | `(version, target_id) -> GeneratorInputs[T] \| list[Finding]` | Collects the inputs from the model, plus the IDs of every node it read. Findings for anything missing |
+| `job` | `(inputs) -> JobSpec` | The sandbox job: image, command, input files, limits |
+| `artefacts` | `(inputs, result) -> list[ArtefactDraft]` | Which output files become Artefact nodes: file, media type, the node each belongs to, and values to record |
+
+`artefacts` gets the inputs as well as the job result, so which node a file belongs to
+comes from the model, never from the sandboxed job's output.
+
+`run_generator(version, registry, name, target_id, runner, store)` (`core/packs/generate.py`)
+reads, runs the job through a `JobRunner`, stores every artefact file in an
+`ArtefactStore` (content-addressed: `<sha256>.<ext>`) and returns **one change set** that
+adds or updates an Artefact node per draft, with a `generated_from` edge carrying
+`input_version` to every node that was read. It never applies the change set. Failures are
+findings (`generator.*`, or `pack.rule_failed` for a generator part that raised).
+
+- Artefact IDs are stable: `art_<generator>__<node>__<file>` (non-alphanumerics become
+  `_`), so regenerating updates the same nodes. Only edges whose `input_version` changed
+  are replaced.
+- `Artefact.path` is the store key. Core sets three parameters on every generated
+  artefact: `sha256`, `file` (the name in the job's output) and `for_node` (the node it
+  belongs to). A draft may not set them.
+
+### Artefact values (a convention between packs)
+
+Packs meet through the model, so the values a generator records are a shared vocabulary.
+A reader must accept their absence.
+
+| Value | Type | Meaning |
+| --- | --- | --- |
+| `bounding_box_x`, `bounding_box_y`, `bounding_box_z` | Length | Axis-aligned size of the part |
+| `volume` | Volume | Solid volume |
+| `watertight` | bool | Mesh files only: the mesh is closed |
+| `triangle_count` | int | Mesh files only |
 
 ## Failure handling
 
@@ -37,15 +80,24 @@ pack and rule. It is not "new" if the same rule failed on the previous version. 
 
 ## Later capabilities (not yet implemented)
 
-Catalog sources, solution patterns, generators, exporters, AI tools and prompt fragments,
+Catalog sources, solution patterns, exporters, AI tools and prompt fragments,
 guide-step templates. Their interfaces are designed when the first pack needs them.
 
 ## Rules
 
 - A pack imports only `vibecreate.core`. Never another pack.
 - Pack-to-pack data flows through the project model.
-- Generators that execute generated code do so through `core.jobs` sandboxes.
+- Generators run their jobs only through `core.jobs` sandboxes (no network, non-root,
+  read-only root filesystem, resource limits). Libraries such as build123d live only in
+  the job image; core and packs never import them (an import-linter contract).
 - Validators are pure functions of model state plus artefacts, and are unit-tested.
+
+## Implemented packs
+
+- `mechanical`: board, printed part, fastener and insert kinds; enclosure port and
+  connection types and their rules; the `mechanical.enclosure` generator.
+- `fdm`: printer profiles, the `fdm.print` process kind and the `fdm.printability`
+  validator.
 
 ## MVP packs
 

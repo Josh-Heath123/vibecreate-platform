@@ -16,6 +16,9 @@
 - **Finding identity**: `(code, node IDs, port IDs, rule)`. A change set is rejected only for error
   findings whose identity was not already present on the previous version.
 - **Function**: something the product must do, independent of the solution.
+- **Generator**: pack code that turns part of the model into files: `read` the model, run a sandboxed
+  `job`, and say which output files become `artefacts`. Run with `run_generator`, which returns a
+  change set.
 - **No-op update**: an UpdateNode that changes nothing but the version stamps. It is skipped with a
   `change.noop` info finding and marks nothing stale.
 - **Net**: a typed link between two or more ports, such as an I2C bus, a power rail or a shared
@@ -24,6 +27,10 @@
 - **`produces`**: the edge from a Process to the Component it makes or obtains. The process depends
   on the component, so it becomes stale when the component changes.
 - **Printer profile**: user data describing a printer (build volume, nozzle, materials, measured clearances).
+  A JSON file in the fdm pack's format; its ID is the file name, and an `fdm.print` process chooses
+  one with its `printer_profile` parameter.
 - **Reference products**: R1 to R4, the validation set (see vision.md).
+- **Sandbox job**: a command run in a container with no network, a non-root user, a read-only root
+  filesystem and hard limits (`core.jobs`). CAD and firmware builds only ever run as sandbox jobs.
 - **Solution pattern**: a pack-provided way to realise a function.
 - **Thinker / worker**: the planning chat and Claude Code respectively.
