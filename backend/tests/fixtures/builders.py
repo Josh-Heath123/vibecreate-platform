@@ -13,16 +13,18 @@ from vibecreate.core.model.changes import (
     apply_change_set,
 )
 from vibecreate.core.model.edges import Edge, EdgeType
-from vibecreate.core.model.nodes import Connection, Domain, Node, Parameter, ParameterValue, Port
+from vibecreate.core.model.nodes import (
+    Connection,
+    Net,
+    Node,
+    Parameter,
+    Parameters,
+    ParameterValue,
+    Port,
+)
 from vibecreate.core.model.project import ProjectVersion, empty_version
 from vibecreate.core.model.units import Quantity
 from vibecreate.core.packs.registry import PackRegistry
-
-DOMAINS: dict[str, Domain] = {
-    "mechanical": "mechanical",
-    "electrical": "electrical",
-    "data": "data",
-}
 
 
 def q(value: float, unit: str) -> Quantity:
@@ -30,18 +32,17 @@ def q(value: float, unit: str) -> Quantity:
     return Quantity(value=value, unit=unit)
 
 
-def params(**values: ParameterValue) -> dict[str, Parameter]:
-    """Return a parameter dict from keyword arguments."""
-    return {name: Parameter(name=name, value=value) for name, value in values.items()}
+def params(**values: ParameterValue) -> Parameters:
+    """Return a parameter mapping from keyword arguments."""
+    return Parameters({name: Parameter(value=value) for name, value in values.items()})
 
 
 def port(port_id: str, port_type: str, name: str = "", **properties: ParameterValue) -> Port:
-    """Return a port; its domain is the first segment of ``port_type``."""
+    """Return a port."""
     return Port(
         id=port_id,
         name=name or port_id.removeprefix("prt_"),
         port_type=port_type,
-        domain=DOMAINS[port_type.split(".")[0]],
         properties=params(**properties),
     )
 
@@ -58,9 +59,22 @@ def connection(port_a: str, port_b: str, connection_type: str, name: str = "") -
     )
 
 
-def edge(type_: EdgeType, source: str, target: str) -> Edge:
+def net(net_id: str, net_type: str, *members: str, name: str = "") -> Net:
+    """Return a net of the given member ports."""
+    return Net(
+        id=net_id, name=name or net_id.removeprefix("net_"), net_type=net_type, members=members
+    )
+
+
+def edge(type_: EdgeType, source: str, target: str, input_version: int | None = None) -> Edge:
     """Return an edge whose ID is derived from its ends and type."""
-    return Edge(id=f"edg_{source}__{type_}__{target}", type=type_, source=source, target=target)
+    return Edge(
+        id=f"edg_{source}__{type_}__{target}",
+        type=type_,
+        source=source,
+        target=target,
+        input_version=input_version,
+    )
 
 
 def add_nodes(nodes: Iterable[Node], reason: str) -> list[Operation]:
@@ -78,13 +92,24 @@ def apply_all(
 ) -> list[ProjectVersion]:
     """Apply change sets in order from an empty version; return every version (0..n).
 
-    Raises ``AssertionError`` with the findings if any change set is rejected.
+    Raises ``AssertionError`` with the findings if any change set is rejected or leaves
+    any error behind.
     """
     versions = [empty_version(project_id)]
     for change_set in change_sets:
         result: ApplyResult = apply_change_set(versions[-1], change_set, registry)
-        if result.version is None:
+        errors = [f for f in result.findings if f.severity == "error"]
+        if result.version is None or errors:
             lines = "\n".join(f"  {f.code}: {f.message}" for f in result.findings)
             raise AssertionError(f"change set {change_set.id} rejected:\n{lines}")
         versions.append(result.version)
     return versions
+
+
+def replace_node(version: ProjectVersion, node: Node) -> ProjectVersion:
+    """Return ``version`` with the node of the same ID replaced, without validation.
+
+    For tests that need a version a change set would reject (a lenient helper).
+    """
+    nodes = tuple(node if n.id == node.id else n for n in version.nodes)
+    return version.model_copy(update={"nodes": nodes, "version": version.version + 1})

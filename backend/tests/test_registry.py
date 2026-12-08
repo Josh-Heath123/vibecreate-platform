@@ -1,12 +1,28 @@
+from collections.abc import Callable
+
 import pytest
-from pydantic import ValidationError
 
-from vibecreate.core.model.nodes import Port
-from vibecreate.core.packs.registry import PackRegistry, PropertySpec
-from vibecreate.core.validation.findings import Finding, error, has_errors, warning
+from vibecreate.core.model.project import ProjectVersion
+from vibecreate.core.packs.registry import (
+    ConnectionContext,
+    NetContext,
+    PackRegistry,
+    PropertySpec,
+    RegistryError,
+    ValidatorContext,
+)
+from vibecreate.core.validation.findings import Finding, error, has_errors, info, warning
 
 
-def no_findings(a: Port, b: Port) -> list[Finding]:
+def no_findings(ctx: ConnectionContext) -> list[Finding]:
+    return []
+
+
+def no_net_findings(ctx: NetContext) -> list[Finding]:
+    return []
+
+
+def no_model_findings(version: ProjectVersion, ctx: ValidatorContext) -> list[Finding]:
     return []
 
 
@@ -14,59 +30,115 @@ def test_registry_ships_empty() -> None:
     registry = PackRegistry()
 
     assert registry.component_kind("anything") is None
+    assert registry.process_kind("anything") is None
     assert registry.port_type("anything") is None
-    assert not registry.has_process_kind("anything")
-    assert registry.compatibility_rules == ()
+    assert registry.connection_type("anything") is None
+    assert registry.net_type("anything") is None
+    assert registry.rules_for("a", "b") == ()
+    assert registry.validators == ()
+    assert registry.port_types() == {}
+    assert not registry.strict
 
 
-def test_registered_capabilities_can_be_looked_up() -> None:
+def test_registrations_are_stamped_with_the_pack_and_can_be_looked_up() -> None:
     registry = PackRegistry()
+    pack = registry.for_pack("demo")
     spec = PropertySpec(kind="quantity", dimension="length")
 
-    registry.register_component_kind("part", {"size": spec}, "a part")
-    registry.register_process_kind("make")
-    registry.register_port_type("data.link", "data", {"rate": PropertySpec(kind="number")})
-    registry.register_compatibility_rule(no_findings)
+    pack.component_kind("part", {"size": spec}, "a part")
+    pack.process_kind("make")
+    pack.port_type("data.link", "data", {"rate": PropertySpec(kind="number")}, max_connections=2)
+    pack.connection_type("fit", ["mechanical"], "coupled", ["size"])
+    pack.net_type("bus", ["data.link"], validator=no_net_findings)
+    pack.compatibility_rule("data.link", "data.other", no_findings)
+    pack.validator("nothing", no_model_findings)
 
     component_kind = registry.component_kind("part")
     assert component_kind is not None
     assert component_kind.parameters == {"size": spec}
-    assert registry.has_process_kind("make")
+    assert component_kind.pack == "demo"
+    assert registry.process_kind("make") is not None
     port_type = registry.port_type("data.link")
     assert port_type is not None
-    assert port_type.domain == "data"
-    assert registry.compatibility_rules == (no_findings,)
+    assert (port_type.domain, port_type.max_connections, port_type.pack) == ("data", 2, "demo")
+    connection_type = registry.connection_type("fit")
+    assert connection_type is not None
+    assert connection_type.domains == {"mechanical"}
+    assert connection_type.coupled_properties == {"size"}
+    net_type = registry.net_type("bus")
+    assert net_type is not None
+    assert net_type.propagation == "boundary"
+    assert net_type.validator is no_net_findings
+    # Rules are keyed by the unordered pair.
+    (rule,) = registry.rules_for("data.other", "data.link")
+    assert (rule.pack, rule.name, rule.port_type_a) == ("demo", "no_findings", "data.link")
+    assert [(v.pack, v.name) for v in registry.validators] == [("demo", "nothing")]
 
 
-def test_registering_twice_is_an_error() -> None:
+@pytest.mark.parametrize(
+    "register",
+    [
+        lambda r: r.for_pack("b").component_kind("part"),
+        lambda r: r.for_pack("b").process_kind("make"),
+        lambda r: r.for_pack("b").port_type("data.link", "data"),
+        lambda r: r.for_pack("b").connection_type("fit", ["mechanical"]),
+        lambda r: r.for_pack("b").net_type("bus", ["data.link"]),
+        lambda r: r.for_pack("b").compatibility_rule("data.y", "data.x", no_findings),
+        lambda r: r.for_pack("b").validator("check", no_model_findings),
+    ],
+)
+def test_registering_a_name_twice_is_an_error(register: Callable[[PackRegistry], None]) -> None:
     registry = PackRegistry()
-    registry.register_component_kind("part")
-    registry.register_port_type("data.link", "data")
-    registry.register_process_kind("make")
+    pack = registry.for_pack("a")
+    pack.component_kind("part")
+    pack.process_kind("make")
+    pack.port_type("data.link", "data")
+    pack.connection_type("fit", ["mechanical"])
+    pack.net_type("bus", ["data.link"])
+    pack.compatibility_rule("data.x", "data.y", no_findings)
+    pack.validator("check", no_model_findings)
 
-    with pytest.raises(ValueError, match="already registered"):
-        registry.register_component_kind("part")
-    with pytest.raises(ValueError, match="already registered"):
-        registry.register_port_type("data.link", "data")
-    with pytest.raises(ValueError, match="already registered"):
-        registry.register_process_kind("make")
-    with pytest.raises(ValueError, match="must not be empty"):
-        registry.register_component_kind("")
+    with pytest.raises(RegistryError, match="already registered"):
+        register(registry)
+
+
+def test_invalid_registrations_raise_registry_error() -> None:
+    pack = PackRegistry().for_pack("a")
+
+    with pytest.raises(RegistryError, match="must not be empty"):
+        pack.component_kind("")
+    with pytest.raises(RegistryError, match="must not be empty"):
+        PackRegistry().for_pack("")
+    with pytest.raises(RegistryError, match="coupled propagation needs coupled_properties"):
+        pack.connection_type("fit", ["mechanical"], "coupled")
+    with pytest.raises(RegistryError, match="coupled propagation needs coupled_properties"):
+        pack.net_type("bus", ["data.link"], "boundary", ["size"])
+    with pytest.raises(RegistryError, match="at least 1"):
+        pack.connection_type("nothing", [])
+    with pytest.raises(RegistryError, match="greater than or equal to 1"):
+        pack.port_type("data.link", "data", max_connections=0)
+    assert issubclass(RegistryError, ValueError)
 
 
 def test_property_spec_dimension_rules() -> None:
-    with pytest.raises(ValidationError, match="needs a dimension"):
+    with pytest.raises(ValueError, match="needs a dimension"):
         PropertySpec(kind="quantity")
-    with pytest.raises(ValidationError, match="needs a dimension"):
+    with pytest.raises(ValueError, match="needs a dimension"):
         PropertySpec(kind="quantity", dimension="smell")
-    with pytest.raises(ValidationError, match="only quantity"):
+    with pytest.raises(ValueError, match="only quantity"):
         PropertySpec(kind="string", dimension="length")
 
 
-def test_finding_helpers() -> None:
-    findings = [warning("w.code", "careful", "cmp_a"), error("e.code", "broken")]
+def test_finding_helpers_and_identity() -> None:
+    findings = [
+        warning("w.code", "careful", "cmp_a"),
+        error("e.code", "broken", "cmp_b", "cmp_a", port_ids=["prt_z", "prt_y"]),
+        info("i.code", "note"),
+    ]
 
     assert findings[0].severity == "warning"
-    assert findings[0].node_ids == ["cmp_a"]
+    assert findings[0].node_ids == ("cmp_a",)
+    assert findings[2].severity == "info"
     assert has_errors(findings)
     assert not has_errors(findings[:1])
+    assert findings[1].key == ("e.code", ("cmp_a", "cmp_b"), ("prt_y", "prt_z"))

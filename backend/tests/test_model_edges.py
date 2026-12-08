@@ -16,10 +16,12 @@ def test_dependency_edge_types_come_from_the_rule_table() -> None:
         "realises",
         "derived_from",
         "generated_from",
+        "produces",
         "verifies",
         "references",
         "depends_on",
     } == DEPENDENCY_EDGE_TYPES
+    assert {"part_of", "interfaces_with"} == set(EDGE_RULES) - DEPENDENCY_EDGE_TYPES
 
 
 @pytest.mark.parametrize(
@@ -34,6 +36,10 @@ def test_dependency_edge_types_come_from_the_rule_table() -> None:
         ("satisfies", "component", "requirement", True),
         ("part_of", "component", "subsystem", True),
         ("part_of", "requirement", "subsystem", False),
+        ("produces", "process", "component", True),
+        ("produces", "component", "process", False),
+        ("interfaces_with", "subsystem", "function", True),
+        ("interfaces_with", "component", "component", False),
     ],
 )
 def test_edge_rules_allow_only_listed_node_types(
@@ -47,3 +53,11 @@ def test_edge_id_and_type_are_checked() -> None:
         Edge(id="cmp_x", type="depends_on", source="cmp_a", target="cmp_b")
     with pytest.raises(ValidationError):
         Edge.model_validate({"id": "edg_x", "type": "likes", "source": "a", "target": "b"})
+
+
+def test_v0_2_edge_types() -> None:
+    assert "has_port" not in EDGE_RULES
+    assert "connects" not in EDGE_RULES
+    edge = Edge(id="edg_x", type="generated_from", source="art_a", target="cmp_b", input_version=3)
+    assert Edge.model_validate_json(edge.model_dump_json()) == edge
+    assert Edge(id="edg_y", type="depends_on", source="a", target="b").input_version is None
