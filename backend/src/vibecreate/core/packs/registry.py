@@ -10,13 +10,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.nodes import Component, Connection, Domain, Net, Port
 from vibecreate.core.model.units import DIMENSIONS
+from vibecreate.core.packs.generators import GeneratorSpec, RegisteredGenerator
 from vibecreate.core.validation.findings import Finding
 
 if TYPE_CHECKING:
@@ -223,6 +224,7 @@ class PackRegistry:
         self._net_types: dict[str, NetTypeSpec] = {}
         self._rules: dict[frozenset[str], list[RegisteredRule]] = {}
         self._validators: dict[str, RegisteredValidator] = {}
+        self._generators: dict[str, RegisteredGenerator] = {}
 
     def for_pack(self, pack: str) -> PackRegistrar:
         """Return a registrar that stamps every registration with ``pack``."""
@@ -262,6 +264,10 @@ class PackRegistry:
     def validators(self) -> tuple[RegisteredValidator, ...]:
         """All model-level validators, in registration order."""
         return tuple(self._validators.values())
+
+    def generator(self, name: str) -> RegisteredGenerator | None:
+        """Return a registered generator, or None."""
+        return self._generators.get(name)
 
 
 class PackRegistrar:
@@ -376,6 +382,11 @@ class PackRegistrar:
         """Register a whole-model validator: ``fn(version, ctx) -> findings``."""
         _require_new(name, self._registry._validators, "validator")
         self._registry._validators[name] = RegisteredValidator(self.pack, name, fn)
+
+    def generator(self, name: str, spec: GeneratorSpec[Any]) -> None:
+        """Register a generator (see :mod:`vibecreate.core.packs.generators`)."""
+        _require_new(name, self._registry._generators, "generator")
+        self._registry._generators[name] = RegisteredGenerator(self.pack, name, spec)
 
 
 def _require_new(name: str, existing: Mapping[str, object], what: str) -> None:
