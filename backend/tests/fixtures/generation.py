@@ -55,9 +55,10 @@ def generate(
 
 
 def artefacts(version: ProjectVersion) -> dict[str, Artefact]:
-    """The version's artefacts, keyed by ``<for_node>/<file>``."""
+    """The version's artefacts, keyed by ``<component it represents>/<file>``."""
+    nodes = version.nodes_by_id()
     return {
-        f"{a.parameters['for_node'].value}/{a.parameters['file'].value}": a
-        for a in version.nodes
-        if isinstance(a, Artefact)
+        f"{e.target}/{a.parameters['file'].value}": a
+        for e in version.edges
+        if e.type == "represents" and isinstance(a := nodes[e.source], Artefact)
     }

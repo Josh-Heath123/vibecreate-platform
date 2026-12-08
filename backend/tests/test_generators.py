@@ -128,11 +128,11 @@ def test_run_generator_returns_a_change_set_it_does_not_apply(
         "length": q(20, "mm"),
         "sha256": artefact.path.removesuffix(".txt"),
         "file": "part.txt",
-        "for_node": "cmp_part",
     }
     assert all(isinstance(e, AddEdge) for e in edges)
     added = [e.edge for e in edges if isinstance(e, AddEdge)]
     assert [(e.type, e.source, e.target, e.input_version) for e in added] == [
+        ("represents", art_id, "cmp_part", None),
         ("generated_from", art_id, "cmp_part", 1),
         ("generated_from", art_id, "fn_hold", 1),
     ]
@@ -249,6 +249,7 @@ def test_unknown_generator_and_target(
 def bad_drafts(inputs: GeneratorInputs[float], result: JobResult) -> list[ArtefactDraft]:
     return [
         ArtefactDraft(file="part.txt", media_type="text/plain", node_id="cmp_elsewhere"),
+        ArtefactDraft(file="part.txt", media_type="text/plain", node_id="fn_hold"),
         ArtefactDraft(
             file="part.txt",
             media_type="text/plain",
@@ -267,11 +268,12 @@ def test_drafts_are_checked(
 
     findings = run_generator(toy, toy_registry, "toy.bad", "cmp_part", runner, store)
 
-    assert codes(findings) == ["generator.bad_draft"] * 3
+    assert codes(findings) == ["generator.bad_draft"] * 4
     assert isinstance(findings, list)
     assert "cmp_elsewhere, which was not read" in findings[0].message
-    assert "reserved values ['sha256']" in findings[1].message
-    assert "has no extension" in findings[2].message
+    assert "fn_hold, which is not a component" in findings[1].message
+    assert "reserved values ['sha256']" in findings[2].message
+    assert "has no extension" in findings[3].message
     assert list(store.root.iterdir()) == []  # nothing stored
 
 

@@ -79,6 +79,7 @@ Typed, directed relations. Convention: **the source depends on the target.**
 | interfaces_with | Subsystem/Function -> Subsystem/Function (concept level, before ports exist) | no |
 | derived_from | any -> any | yes |
 | generated_from | Artefact -> any; carries `input_version` | yes |
+| represents | Artefact -> Component (the part a generated file is a model of) | no |
 | produces | Process -> Component | yes |
 | verifies | Test -> Requirement/Connection/Component/Artefact | yes |
 | references | Instruction/Test/Decision/Issue -> any | yes |
@@ -91,6 +92,10 @@ each edge are kept in one table in code.
 `generated_from` carries `input_version: int`, the version of the target node the
 artefact was generated from. An artefact is stale when any target's `updated_in` is
 greater than that edge's `input_version`.
+
+`represents` names the component an artefact is a model of (for example the STL of an
+enclosure base). It carries no dependency: whether the artefact is stale comes only from
+its `generated_from` edges. Added by TASK-0004.
 
 ## Requirements
 

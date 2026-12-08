@@ -5,9 +5,9 @@ printer profile. Checks:
 
 - ``fdm.profile_missing`` (warning): the process names no profile.
 - ``fdm.unknown_profile`` (error): it names a profile that is not loaded.
-- ``fdm.exceeds_build_volume`` (error): an artefact generated for a component the
-  process produces (its ``for_node``) has a bounding box that fits the build volume in
-  no axis-aligned orientation.
+- ``fdm.exceeds_build_volume`` (error): an artefact that ``represents`` a component the
+  process produces has a bounding box that fits the build volume in no axis-aligned
+  orientation.
 - ``fdm.mesh_not_watertight`` (error): such an artefact records ``watertight`` false.
 - ``fdm.wall_too_thin`` (warning): the component's ``wall_thickness`` is less than twice
   the nozzle diameter.
@@ -23,7 +23,6 @@ from collections import defaultdict
 from vibecreate.core.model.nodes import Artefact, Component, Node, Process
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.model.units import Quantity, check_dimension, ureg
-from vibecreate.core.packs.generate import FOR_NODE
 from vibecreate.core.packs.registry import ModelValidator, ValidatorContext
 from vibecreate.core.validation.findings import Finding, error, warning
 from vibecreate.packs.fdm.profiles import PrinterProfile, Profiles
@@ -54,10 +53,10 @@ def printability(profiles: Profiles) -> ModelValidator:
             component = nodes.get(component_id)
             if isinstance(component, Component):
                 findings += _wall(component, used)
-        for artefact in (n for n in version.nodes if isinstance(n, Artefact)):
-            owner = artefact.parameters.get(FOR_NODE)
-            if owner is not None and isinstance(owner.value, str):
-                findings += _artefact(artefact, printers.get(owner.value, []), nodes)
+        for edge in version.edges:
+            artefact = nodes.get(edge.source)
+            if edge.type == "represents" and isinstance(artefact, Artefact):
+                findings += _artefact(artefact, printers.get(edge.target, []), nodes)
         return findings
 
     return validate

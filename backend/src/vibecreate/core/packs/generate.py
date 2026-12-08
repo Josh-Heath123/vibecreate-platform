@@ -2,8 +2,9 @@
 
 :func:`run_generator` reads the model through the generator, runs its job in a sandbox,
 stores the output files by content hash and returns one change set that adds or updates
-an Artefact node per file, with a ``generated_from`` edge (carrying ``input_version``)
-to every node the generator read. It never applies the change set: that stays with
+an Artefact node per file, with a ``represents`` edge to the component the file is a
+model of and a ``generated_from`` edge (carrying ``input_version``) to every node the
+generator read. It never applies the change set: that stays with
 :func:`vibecreate.core.model.changes.apply_change_set`.
 
 Artefact IDs are derived from the generator, the node a file belongs to and the file
@@ -13,7 +14,7 @@ name, so running the same generator again updates the same artefacts.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import PurePosixPath
 
 from vibecreate.core.jobs.runner import JobResult, JobRunner
@@ -27,7 +28,7 @@ from vibecreate.core.model.changes import (
 )
 from vibecreate.core.model.edges import Edge
 from vibecreate.core.model.ids import new_id
-from vibecreate.core.model.nodes import Artefact, Parameter, Parameters
+from vibecreate.core.model.nodes import Artefact, Component, Node, Parameter, Parameters
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.generators import ArtefactDraft, GeneratorInputs
 from vibecreate.core.packs.registry import PackRegistry
@@ -38,10 +39,8 @@ SHA256 = "sha256"
 """Artefact parameter: the SHA-256 of the file's content."""
 FILE = "file"
 """Artefact parameter: the file's name in the job's output (for example ``base.stl``)."""
-FOR_NODE = "for_node"
-"""Artefact parameter: the ID of the node the file belongs to (for example a part)."""
 
-RESERVED_VALUES = frozenset({SHA256, FILE, FOR_NODE})
+RESERVED_VALUES = frozenset({SHA256, FILE})
 _LOG_TAIL = 2000
 
 
@@ -99,7 +98,7 @@ def run_generator(
     except _Failed as failed:
         return failed.findings
 
-    findings = _check_drafts(drafts, result, inputs, name, target_id)
+    findings = _check_drafts(drafts, result, inputs, nodes, name, target_id)
     if findings:
         return findings
     operations: list[Operation] = []
@@ -149,6 +148,7 @@ def _check_drafts(
     drafts: list[ArtefactDraft],
     result: JobResult,
     inputs: GeneratorInputs[object],
+    nodes: Mapping[str, Node],
     name: str,
     target_id: str,
 ) -> list[Finding]:
@@ -163,6 +163,14 @@ def _check_drafts(
                 error(
                     "generator.bad_draft",
                     f"{name}: {draft.file!r} belongs to {draft.node_id}, which was not read",
+                    target_id,
+                )
+            )
+        elif not isinstance(nodes.get(draft.node_id), Component):
+            findings.append(
+                error(
+                    "generator.bad_draft",
+                    f"{name}: {draft.file!r} belongs to {draft.node_id}, which is not a component",
                     target_id,
                 )
             )
@@ -199,7 +207,6 @@ def _artefact_operations(
         **draft.values,
         SHA256: stored.sha256,
         FILE: draft.file,
-        FOR_NODE: draft.node_id,
     }
     artefact = Artefact(
         id=art_id,
@@ -217,6 +224,12 @@ def _artefact_operations(
         else AddNode(node=artefact, reason=reason)
     ]
 
+    represents = Edge(
+        id=f"edg_{art_id}__represents__{draft.node_id}",
+        type="represents",
+        source=art_id,
+        target=draft.node_id,
+    )
     wanted = {
         node_id: Edge(
             id=f"edg_{art_id}__generated_from__{node_id}",
@@ -231,6 +244,8 @@ def _artefact_operations(
     for edge in existing.values():
         if edge.type == "generated_from" and wanted.get(edge.target) != edge:
             operations.append(RemoveEdge(edge_id=edge.id, reason=f"input changed; {reason}"))
+    if existing.get(represents.id) != represents:
+        operations.append(AddEdge(edge=represents, reason=f"{art_id} is a model of it"))
     for edge in wanted.values():
         if existing.get(edge.id) != edge:
             operations.append(AddEdge(edge=edge, reason=f"input of {art_id}"))

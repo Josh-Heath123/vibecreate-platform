@@ -49,16 +49,18 @@ comes from the model, never from the sandboxed job's output.
 `run_generator(version, registry, name, target_id, runner, store)` (`core/packs/generate.py`)
 reads, runs the job through a `JobRunner`, stores every artefact file in an
 `ArtefactStore` (content-addressed: `<sha256>.<ext>`) and returns **one change set** that
-adds or updates an Artefact node per draft, with a `generated_from` edge carrying
-`input_version` to every node that was read. It never applies the change set. Failures are
+adds or updates an Artefact node per draft, with a `represents` edge to the component
+the file is a model of and a `generated_from` edge carrying `input_version` to every node
+that was read. It never applies the change set. Failures are
 findings (`generator.*`, or `pack.rule_failed` for a generator part that raised).
 
 - Artefact IDs are stable: `art_<generator>__<node>__<file>` (non-alphanumerics become
   `_`), so regenerating updates the same nodes. Only edges whose `input_version` changed
   are replaced.
-- `Artefact.path` is the store key. Core sets three parameters on every generated
-  artefact: `sha256`, `file` (the name in the job's output) and `for_node` (the node it
-  belongs to). A draft may not set them.
+- `Artefact.path` is the store key. Core sets two parameters on every generated
+  artefact: `sha256` and `file` (the name in the job's output). A draft may not set
+  them. The node a draft belongs to must be a component; it becomes the target of the
+  artefact's `represents` edge.
 
 ### Artefact values (a convention between packs)
 

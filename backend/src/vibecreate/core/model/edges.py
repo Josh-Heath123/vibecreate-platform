@@ -22,6 +22,7 @@ EdgeType = Literal[
     "interfaces_with",
     "derived_from",
     "generated_from",
+    "represents",
     "produces",
     "verifies",
     "references",
@@ -94,6 +95,9 @@ EDGE_RULES: dict[str, EdgeRule] = {
     "derived_from": EdgeRule(True, _ANY, _ANY),
     # An artefact is generated from model nodes (its provenance); carries input_version.
     "generated_from": EdgeRule(True, _types("artefact"), _ANY),
+    # An artefact is a model of a component (for example its STL). Not a dependency:
+    # staleness comes from generated_from, so the edge only says which part a file is.
+    "represents": EdgeRule(False, _types("artefact"), _types("component")),
     # A process makes or obtains a component; it is stale if the component changes.
     "produces": EdgeRule(True, _types("process"), _types("component")),
     "verifies": EdgeRule(
