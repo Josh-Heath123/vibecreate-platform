@@ -1,3 +1,5 @@
+import pytest
+
 from fixtures.builders import (
     add_nodes,
     apply_all,
@@ -17,6 +19,7 @@ from vibecreate.core.model.dependencies import (
     is_artefact_stale,
 )
 from vibecreate.core.model.edges import Edge, EdgeType
+from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.nodes import (
     Artefact,
     Component,
@@ -216,7 +219,10 @@ def test_changes_between_reports_port_property_names(r1: ProjectVersion) -> None
 
     assert changes == [
         NodeChange("fn_new"),
-        NodeChange("cmp_board", frozenset({"hole_diameter", "thread"})),
+        NodeChange(
+            "cmp_board",
+            changed_ports=FrozenDict({f"prt_board_hole_{i}": BOTH for i in range(1, 5)}),
+        ),
     ]
 
 
@@ -235,6 +241,8 @@ def test_changes_between_counts_added_and_removed_ports_and_ignores_stamps(
 
 
 # --- Reference products --------------------------------------------------------------
+
+BOTH = frozenset({"hole_diameter", "thread"})
 
 R1_THREAD_AFFECTED = {
     # Board to screw and screw to insert are fastened (coupled on thread): crossed.
@@ -267,7 +275,13 @@ def test_r1_board_thread_change(r1: ProjectVersion, registry: PackRegistry) -> N
 
     result = impact(r1, changes, registry)
 
-    assert changes == [NodeChange("cmp_board", frozenset({"hole_diameter", "thread"}))]
+    assert changes == [
+        NodeChange(
+            "cmp_board",
+            changed_ports=FrozenDict({f"prt_board_hole_{i}": BOTH for i in range(1, 5)}),
+        )
+    ]
+    assert changes[0].changed_properties == BOTH
     assert affected_by(r1, changes, registry) == R1_THREAD_AFFECTED
     assert {k: set(v) for k, v in result.changed.items()} == {
         "cmp_board": {"hole_diameter", "thread"},
@@ -277,6 +291,47 @@ def test_r1_board_thread_change(r1: ProjectVersion, registry: PackRegistry) -> N
     # The base is affected, but the walk does not cross its other connections.
     assert "cmp_base" in result.affected
     assert not {"con_lid_rim__base_rim", "cmp_lid", "prc_print_lid"} & result.affected
+
+
+def test_r1_one_hole_thread_change_couples_only_through_that_hole(
+    r1: ProjectVersion, registry: PackRegistry
+) -> None:
+    board = r1.node("cmp_board")
+    assert isinstance(board, Component)
+    m25 = port(
+        "prt_board_hole_1", "mechanical.clearance_hole", hole_diameter=q(3.2, "mm"), thread="M2.5"
+    )
+    ports = tuple(m25 if p.id == m25.id else p for p in board.ports)
+    changes = changes_between(r1, replace_node(r1, board.model_copy(update={"ports": ports})))
+
+    result = impact(r1, changes, registry)
+
+    assert changes == [
+        NodeChange(
+            "cmp_board", changed_ports=FrozenDict({"prt_board_hole_1": frozenset({"thread"})})
+        )
+    ]
+    assert dict(result.changed) == {
+        "cmp_board": {"thread"},
+        "cmp_screw_1": {"thread"},
+        "cmp_insert_1": {"thread"},
+    }
+    others = {f"cmp_screw_{i}" for i in (2, 3, 4)}
+    assert others <= result.affected
+    assert not {f"cmp_insert_{i}" for i in (2, 3, 4)} & (result.affected | result.changed.keys())
+    # Without per-port detail the whole board counts as changed: all four screws couple.
+    whole = impact(r1, [NodeChange("cmp_board", frozenset({"thread"}))], registry)
+    assert others <= whole.changed.keys()
+
+
+def test_node_change_properties_are_the_union_of_its_ports() -> None:
+    change = NodeChange(
+        "cmp_a", changed_ports=FrozenDict({"prt_a": frozenset({"x"}), "prt_b": frozenset({"y"})})
+    )
+
+    assert change.changed_properties == {"x", "y"}
+    with pytest.raises(ValueError, match="union"):
+        NodeChange("cmp_a", frozenset({"x"}), FrozenDict({"prt_a": frozenset({"y"})}))
 
 
 # The TASK-0002 expectation, minus the web app and its HTTP connection: under v0.2 the
@@ -413,7 +468,14 @@ def test_transmission_chain_belt_pitch_change(registry: PackRegistry) -> None:
     changes = changes_between(before, after)
     result = impact(before, changes, registry)
 
-    assert changes == [NodeChange("cmp_belt", frozenset({"pitch"}))]
+    assert changes == [
+        NodeChange(
+            "cmp_belt",
+            changed_ports=FrozenDict(
+                {"prt_belt_1": frozenset({"pitch"}), "prt_belt_2": frozenset({"pitch"})}
+            ),
+        )
+    ]
     assert dict(result.changed) == {
         "cmp_belt": {"pitch"},
         "cmp_pulley_1": {"pitch"},

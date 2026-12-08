@@ -9,9 +9,15 @@ that changed (:class:`NodeChange`), and follows these rules:
    components on the other side are affected.
 3. Those components are also treated as *changed* (so the walk continues across their
    connections) only if the connection or net type is ``coupled`` and one of its
-   ``coupled_properties`` is in the changed set; the changed set carried forward is that
-   intersection. Otherwise the connection is a boundary: the walk stops there except for
-   dependency edges. Unregistered connection and net types are boundaries.
+   ``coupled_properties`` changed; the changed set carried forward is that intersection.
+   Otherwise the connection is a boundary: the walk stops there except for dependency
+   edges. Unregistered connection and net types are boundaries.
+
+   What "changed" means on a link depends on what is known about the changed node. If
+   its :class:`NodeChange` names ``changed_ports``, only the properties of its ports *on
+   that link* count, so a change to one port couples only across that port's links. A
+   node reached through coupling, or given without ``changed_ports``, is changed as a
+   whole (the component-level approximation): its changed properties count on every link.
 4. A changed Connection or Net node affects the components it links (it does not make
    them changed).
 
@@ -22,8 +28,8 @@ of :func:`affected_by`; nodes that became changed through coupling are.
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 
 from vibecreate.core.model.changes import diff
 from vibecreate.core.model.edges import DEPENDENCY_EDGE_TYPES
@@ -35,10 +41,25 @@ from vibecreate.core.packs.registry import PackRegistry
 
 @dataclass(frozen=True)
 class NodeChange:
-    """A changed node and the names of its port properties whose values changed."""
+    """A changed node and the names of its port properties whose values changed.
+
+    ``changed_ports`` maps port IDs to the names of their changed properties. When it is
+    given, ``changed_properties`` is their union (filled in if omitted) and coupling is
+    per port. Without it, ``changed_properties`` applies to every port of the node.
+    """
 
     node_id: str
     changed_properties: frozenset[str] = frozenset()
+    changed_ports: FrozenDict[str, frozenset[str]] = field(default_factory=FrozenDict)
+
+    def __post_init__(self) -> None:
+        if not self.changed_ports:
+            return
+        union = frozenset().union(*self.changed_ports.values())
+        if not self.changed_properties:
+            object.__setattr__(self, "changed_properties", union)
+        elif self.changed_properties != union:
+            raise ValueError("changed_properties must be the union of changed_ports")
 
 
 @dataclass(frozen=True)
@@ -56,25 +77,31 @@ class Impact:
 def changes_between(before: ProjectVersion, after: ProjectVersion) -> list[NodeChange]:
     """Return one :class:`NodeChange` per node added, removed or changed from ``before``.
 
-    ``changed_properties`` is the union of the names of port properties whose value
-    differs, with ports matched by ID; the properties of added or removed ports count as
-    changed. ``created_in``/``updated_in`` are ignored.
+    ``changed_ports`` holds, per port (matched by ID), the names of the properties whose
+    value differs; every property of an added or removed port counts as changed.
+    ``changed_properties`` is their union. ``created_in``/``updated_in`` are ignored.
     """
     version_diff = diff(before, after)
     changes = [NodeChange(node_id) for node_id in version_diff.added_nodes]
     changes += [NodeChange(node_id) for node_id in version_diff.removed_nodes]
     old_nodes, new_nodes = before.nodes_by_id(), after.nodes_by_id()
     for node_diff in version_diff.changed_nodes:
-        names: set[str] = set()
+        ports: defaultdict[str, set[str]] = defaultdict(set)
         for change in node_diff.changes:
             path = change.path
             if path[0] == "ports" and len(path) == 4:
-                names.add(path[3])
+                ports[path[1]].add(path[3])
             elif path[0] == "ports" and len(path) == 2:
                 for node in (old_nodes[node_diff.node_id], new_nodes[node_diff.node_id]):
                     port = node.port(path[1]) if isinstance(node, Component) else None
-                    names.update(port.properties if port is not None else ())
-        changes.append(NodeChange(node_diff.node_id, frozenset(names)))
+                    if port is not None and port.properties:
+                        ports[path[1]].update(port.properties)
+        changes.append(
+            NodeChange(
+                node_diff.node_id,
+                changed_ports=FrozenDict({p: frozenset(n) for p, n in ports.items()}),
+            )
+        )
     return changes
 
 
@@ -114,26 +141,36 @@ def impact(
 
     changed: dict[str, frozenset[str]] = {}
     affected: set[str] = set()
-    queue: deque[tuple[str, frozenset[str] | None]] = deque()
+    # (node ID, changed properties or None if only affected, per-port changes if known)
+    queue: deque[tuple[str, frozenset[str] | None, Mapping[str, frozenset[str]] | None]]
+    queue = deque()
 
-    def mark_changed(node_id: str, properties: frozenset[str]) -> None:
+    def mark_changed(
+        node_id: str,
+        properties: frozenset[str],
+        ports: Mapping[str, frozenset[str]] | None = None,
+    ) -> None:
         known = changed.get(node_id)
         if known is None or not properties <= known:
             changed[node_id] = (known or frozenset()) | properties
-            queue.append((node_id, properties))
+            queue.append((node_id, properties, ports))
 
     def mark_affected(node_id: str) -> None:
         if node_id not in affected and node_id not in changed:
             affected.add(node_id)
-            queue.append((node_id, None))
+            queue.append((node_id, None, None))
 
     for change in changes:
         node_change = NodeChange(change) if isinstance(change, str) else change
         if node_change.node_id in nodes:
-            mark_changed(node_change.node_id, node_change.changed_properties)
+            mark_changed(
+                node_change.node_id,
+                node_change.changed_properties,
+                node_change.changed_ports or None,
+            )
 
     while queue:
-        node_id, properties = queue.popleft()
+        node_id, properties, changed_ports = queue.popleft()
         for dependent in dependents[node_id]:
             mark_affected(dependent)
         if properties is None:
@@ -150,8 +187,13 @@ def impact(
                 if isinstance(link, Connection)
                 else registry.net_type(link.net_type)
             )
+            if changed_ports is None:
+                on_link = properties
+            else:
+                own = [p for p in _ports(link) if p in owners and owners[p].id == node_id]
+                on_link = frozenset().union(*(changed_ports.get(p, frozenset()) for p in own))
             carried = (
-                properties & spec.coupled_properties
+                on_link & spec.coupled_properties
                 if spec is not None and spec.propagation == "coupled"
                 else frozenset()
             )
