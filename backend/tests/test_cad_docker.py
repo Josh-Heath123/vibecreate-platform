@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,35 @@ def check_files(version: ProjectVersion, store: LocalArtefactStore) -> None:
             assert value(artefact, "watertight") is True, key
             count = value(artefact, "triangle_count")
             assert isinstance(count, int) and count > 0, key
+
+
+def area_on_the_bed(stl: bytes) -> float:
+    """Total area of the triangles of a binary STL that lie flat on its lowest z."""
+    (count,) = struct.unpack_from("<I", stl, 80)
+    triangles = [struct.unpack_from("<12f", stl, 84 + 50 * i)[3:] for i in range(count)]
+    low = min(min(t[2::3]) for t in triangles)
+    area = 0.0
+    for t in triangles:
+        if all(abs(z - low) < 1e-3 for z in t[2::3]):
+            (ax, ay, _), (bx, by, _), (cx, cy, _) = t[0:3], t[3:6], t[6:9]
+            area += abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2
+    return area
+
+
+def test_stl_files_are_in_print_orientation(
+    r1: ProjectVersion, registry: PackRegistry, store: LocalArtefactStore
+) -> None:
+    version = generate(r1, registry, DockerJobRunner(), store).version
+    assert version is not None
+
+    for key in ("cmp_base/base.stl", "cmp_lid/lid.stl"):
+        stl = artefacts(version)[key]
+        footprint = mm(stl, "bounding_box_x") * mm(stl, "bounding_box_y")
+        # Flat face down: the floor, or the lid's plate (less its cutouts). Assembled,
+        # the lid would stand on its 1.6 mm lip, about a tenth of this.
+        assert area_on_the_bed(store.get(stl.path)) > 0.8 * footprint, key
+        assert value(stl, "orientation") == "print"
+    assert value(artefacts(version)["cmp_lid/lid.step"], "orientation") == "assembly"
 
 
 def test_r1_on_the_default_profile(

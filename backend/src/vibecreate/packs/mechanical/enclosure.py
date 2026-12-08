@@ -385,7 +385,11 @@ def job(inputs: GeneratorInputs[EnclosureInputs]) -> JobSpec:
 
 
 def artefacts(inputs: GeneratorInputs[EnclosureInputs], result: JobResult) -> list[ArtefactDraft]:
-    """STEP and STL per part, with the manifest's values (lengths and volume with units)."""
+    """STEP and STL per part, with the manifest's values (lengths and volume with units).
+
+    Each file records its ``orientation`` from the manifest: STEP files are in assembly
+    orientation, STL files in print orientation (see ``cad/enclosure_job.py``).
+    """
     manifest = json.loads(result.outputs["manifest.json"])
     node_ids = {"base": inputs.values.base_id, "lid": inputs.values.lid_id}
     made_from = {"base": inputs.values.base_read, "lid": inputs.values.lid_read}
@@ -404,6 +408,7 @@ def artefacts(inputs: GeneratorInputs[EnclosureInputs], result: JobResult) -> li
             "triangle_count": int(entry["triangle_count"]),
         }
         for extension, values in (("step", shape), ("stl", {**shape, **mesh})):
+            values = {**values, "orientation": str(entry["orientation"][extension])}
             drafts.append(
                 ArtefactDraft(
                     file=f"{part}.{extension}",

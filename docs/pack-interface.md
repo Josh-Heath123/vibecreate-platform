@@ -75,6 +75,7 @@ A reader must accept their absence.
 | `volume` | Volume | Solid volume |
 | `watertight` | bool | Mesh files only: the mesh is closed |
 | `triangle_count` | int | Mesh files only |
+| `orientation` | str | `assembly` (as placed in the product; STEP files) or `print` (flat face down on z = 0, ready for a slicer; STL files) |
 
 ## Failure handling
 

@@ -6,10 +6,14 @@ Reads the inputs written by ``vibecreate.packs.mechanical.enclosure.job`` (lengt
 millimetres, in the board frame: origin at a board corner, x along the board's length,
 y along its width) and writes ``base.step``, ``base.stl``, ``lid.step``, ``lid.stl`` and
 ``manifest.json`` (per part: bounding box, volume, watertight, triangle count, computed
-with trimesh from the STL).
+with trimesh from the STL, and the orientation of each file).
 
 The base is an open box with a floor, walls and one boss per mounting hole; the lid is a
-plate with a locating lip and the cutouts. Both are modelled in assembled orientation.
+plate with a locating lip and the cutouts. Both are modelled in assembled orientation,
+and STEP files are written that way. STL files are for the slicer, so they are written in
+print orientation: flat face down on z = 0. The base already is; the lid is turned over
+(180 degrees about x), so its plate is on the bed and the lip points up. A 180-degree
+turn leaves the bounding box's sizes unchanged.
 This file is shipped to the job as an input file; the back end never imports it.
 """
 
@@ -21,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import trimesh
-from build123d import Align, Box, Cylinder, Part, Pos, export_step, export_stl
+from build123d import Align, Box, Cylinder, Part, Pos, Rot, export_step, export_stl
 
 MIN = (Align.MIN, Align.MIN, Align.MIN)
 CENTER_XY = (Align.CENTER, Align.CENTER, Align.MIN)
@@ -77,6 +81,16 @@ def make_lid(p: dict[str, Any]) -> Part:
     return lid
 
 
+PRINT_ROTATION = {"base": (0.0, 0.0, 0.0), "lid": (180.0, 0.0, 0.0)}
+"""Rotation about x, y, z in degrees from assembled to print orientation, per part."""
+
+
+def to_print(name: str, part: Part) -> Part:
+    """``part`` turned into print orientation and moved down onto z = 0."""
+    turned = Rot(*PRINT_ROTATION[name]) * part
+    return Pos(0, 0, -turned.bounding_box().min.Z) * turned
+
+
 def describe(stl: Path) -> dict[str, Any]:
     mesh = trimesh.load_mesh(stl)
     low, high = mesh.bounds
@@ -95,8 +109,12 @@ def main(inputs: Path, out: Path) -> None:
         if not part.is_valid:
             raise SystemExit(f"{name}: generated solid is not valid")
         export_step(part, out / f"{name}.step")
-        export_stl(part, out / f"{name}.stl", tolerance=0.01, angular_tolerance=0.2)
-        manifest["parts"][name] = describe(out / f"{name}.stl")
+        export_stl(to_print(name, part), out / f"{name}.stl", tolerance=0.01, angular_tolerance=0.2)
+        manifest["parts"][name] = {
+            **describe(out / f"{name}.stl"),
+            "orientation": {"step": "assembly", "stl": "print"},
+            "print_rotation_deg": list(PRINT_ROTATION[name]),
+        }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
 
 

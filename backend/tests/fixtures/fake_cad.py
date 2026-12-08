@@ -28,6 +28,8 @@ def fake_cad(spec: JobSpec, *, watertight: bool = True) -> Mapping[str, bytes]:
                 "volume_mm3": box[0] * box[1] * box[2] / 4,
                 "watertight": watertight,
                 "triangle_count": 100,
+                "orientation": {"step": "assembly", "stl": "print"},
+                "print_rotation_deg": [180.0, 0.0, 0.0] if part == "lid" else [0.0, 0.0, 0.0],
             }
             for part, box in boxes.items()
         }

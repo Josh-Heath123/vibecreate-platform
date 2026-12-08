@@ -290,6 +290,12 @@ def test_generates_r1_through_a_change_set(
     assert values["watertight"] is True
     assert values["triangle_count"] == 100
     assert "watertight" not in found["cmp_base/base.step"].parameters
+    assert {key: a.parameters["orientation"].value for key, a in found.items()} == {
+        "cmp_base/base.step": "assembly",
+        "cmp_base/base.stl": "print",
+        "cmp_lid/lid.step": "assembly",
+        "cmp_lid/lid.stl": "print",
+    }
     assert store.get(stl.path)  # stored
     assert not any(is_artefact_stale(result.version, a.id) for a in found.values())
 
