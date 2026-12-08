@@ -21,7 +21,7 @@ def test_dependency_edge_types_come_from_the_rule_table() -> None:
         "references",
         "depends_on",
     } == DEPENDENCY_EDGE_TYPES
-    assert {"part_of", "interfaces_with"} == set(EDGE_RULES) - DEPENDENCY_EDGE_TYPES
+    assert {"part_of", "interfaces_with", "represents"} == set(EDGE_RULES) - DEPENDENCY_EDGE_TYPES
 
 
 @pytest.mark.parametrize(
@@ -40,6 +40,9 @@ def test_dependency_edge_types_come_from_the_rule_table() -> None:
         ("produces", "component", "process", False),
         ("interfaces_with", "subsystem", "function", True),
         ("interfaces_with", "component", "component", False),
+        ("represents", "artefact", "component", True),
+        ("represents", "artefact", "process", False),
+        ("represents", "component", "artefact", False),
     ],
 )
 def test_edge_rules_allow_only_listed_node_types(

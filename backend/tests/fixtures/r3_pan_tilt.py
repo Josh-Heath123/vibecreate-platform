@@ -109,14 +109,14 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_base",
             name="Printed base",
-            kind="printed_part",
+            kind="mechanical.printed_part",
             parameters=printed,
             ports=[port("prt_base_pan_pocket", "mechanical.servo_pocket", size="micro")],
         ),
         Component(
             id="cmp_pan_bracket",
             name="Printed pan bracket",
-            kind="printed_part",
+            kind="mechanical.printed_part",
             parameters=printed,
             ports=[
                 port("prt_pan_bracket_horn_mount", "mechanical.horn_mount", teeth=25),
@@ -126,7 +126,7 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_tilt_bracket",
             name="Printed tilt bracket",
-            kind="printed_part",
+            kind="mechanical.printed_part",
             parameters=printed,
             ports=[port("prt_tilt_bracket_horn_mount", "mechanical.horn_mount", teeth=25)],
         ),
@@ -231,8 +231,10 @@ def _processes_decisions_and_guide() -> ChangeSet:
             Process(
                 id=f"prc_print_{part}",
                 name=f"Print {part.replace('_', ' ')}",
-                kind="fdm_print",
-                parameters=params(layer_height=q(0.2, "mm")),
+                kind="fdm.print",
+                parameters=params(
+                    layer_height=q(0.2, "mm"), printer_profile="generic_bedslinger_220"
+                ),
             )
             for part in printed_parts
         ),

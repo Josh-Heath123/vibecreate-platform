@@ -1,6 +1,8 @@
-"""A test-only pack: the kinds, port, connection and net types and rules R1-R3 need.
+"""A test-only pack: what R1-R3 need that no real pack provides yet.
 
-It registers through the same ``PackRegistrar`` API a real pack under ``packs/`` would use.
+It registers through the same ``PackRegistrar`` API a real pack under ``packs/`` uses.
+The real ``mechanical`` and ``fdm`` packs provide the enclosure kinds, port and connection
+types, their rules and the print process; :func:`register_all` registers all three.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from vibecreate.core.packs.registry import (
     ValidatorContext,
 )
 from vibecreate.core.validation.findings import Finding, error
+from vibecreate.packs import fdm, mechanical
 
 PACK = "fixture"
 
@@ -33,11 +36,8 @@ STRING = PropertySpec(kind="string")
 FLAG = PropertySpec(kind="boolean", required=False)
 
 COMPONENT_KINDS: dict[str, dict[str, PropertySpec]] = {
-    "purchased_part.board": {},
     "purchased_part.display": {},
     "purchased_part.button": {},
-    "purchased_part.screw": {"length": LENGTH},
-    "purchased_part.heat_set_insert": {},
     "purchased_part.servo": {"stall_torque": TORQUE},
     "purchased_part.sensor": {},
     "purchased_part.rtc": {},
@@ -45,11 +45,6 @@ COMPONENT_KINDS: dict[str, dict[str, PropertySpec]] = {
     "purchased_part.motor": {},
     "purchased_part.pulley": {},
     "purchased_part.belt": {},
-    "printed_part": {
-        "material": STRING,
-        "wall_thickness": PropertySpec(kind="quantity", dimension="length", required=False),
-        "max_extent": PropertySpec(kind="quantity", dimension="length", required=False),
-    },
     "carriage": {},
     "mcu_board": {},
     "power_supply": {},
@@ -59,16 +54,7 @@ COMPONENT_KINDS: dict[str, dict[str, PropertySpec]] = {
 }
 
 PORT_TYPES: dict[str, dict[str, PropertySpec]] = {
-    # Mechanical
-    "mechanical.clearance_hole": {"hole_diameter": LENGTH, "thread": STRING},
-    "mechanical.threaded_male": {"thread": STRING},
-    "mechanical.threaded_female": {"thread": STRING},
-    "mechanical.insert_body": {"outer_diameter": LENGTH},
-    # Named like the insert's property: press fits are coupled on outer_diameter.
-    "mechanical.insert_boss": {"outer_diameter": LENGTH},
-    "mechanical.panel_mount": {"width": LENGTH, "height": LENGTH},
-    "mechanical.panel_cutout": {"width": LENGTH, "height": LENGTH},
-    "mechanical.lid_joint": {},
+    # Mechanical (the enclosure port types are in packs/mechanical)
     "mechanical.servo_spline": {"teeth": NUMBER},
     "mechanical.horn_mount": {"teeth": NUMBER},
     "mechanical.servo_body": {"size": STRING},
@@ -99,15 +85,11 @@ PORT_TYPES: dict[str, dict[str, PropertySpec]] = {
 MAX_CONNECTIONS: dict[str, int] = {"electrical.spi_target": 1}
 
 COUPLED_CONNECTION_TYPES: dict[str, tuple[Domain, str]] = {
-    "mechanical.fastened": ("mechanical", "thread"),
-    "mechanical.press_fit": ("mechanical", "outer_diameter"),
     "mechanical.shaft_fit": ("mechanical", "bore"),
     "mechanical.belt_mesh": ("mechanical", "pitch"),
 }
 
 BOUNDARY_CONNECTION_TYPES: dict[str, Domain] = {
-    "mechanical.panel_mount": "mechanical",
-    "mechanical.snap_fit": "mechanical",
     "mechanical.spline": "mechanical",
     "mechanical.pocket_fit": "mechanical",
     "electrical.wire": "electrical",
@@ -137,12 +119,18 @@ COMPATIBLE_PAIRS: frozenset[frozenset[str]] = frozenset(
 FIVE_VOLT_LOGIC_MIN = ureg.Quantity(4.5, "volt")
 
 
+def register_all(registry: PackRegistry, profiles: fdm.Profiles | None = None) -> None:
+    """Register the mechanical and fdm packs and this fixture pack: everything R1-R3 need."""
+    mechanical.register(registry.for_pack(mechanical.PACK))
+    fdm.register(registry.for_pack(fdm.PACK), profiles)
+    register(registry)
+
+
 def register(registry: PackRegistry) -> None:
-    """Register everything R1, R2 and R3 need, as a real pack's ``register`` would."""
+    """Register what no real pack provides yet, as a real pack's ``register`` would."""
     pack = registry.for_pack(PACK)
     for kind, parameters in COMPONENT_KINDS.items():
         pack.component_kind(kind, parameters)
-    pack.process_kind("fdm_print", "Printed on an FDM printer")
     for port_type, properties in PORT_TYPES.items():
         domain = _domain(port_type)
         pack.port_type(port_type, domain, properties, MAX_CONNECTIONS.get(port_type))
@@ -168,10 +156,6 @@ def register(registry: PackRegistry) -> None:
 def _register_rules(pack: PackRegistrar) -> None:
     pack.compatibility_rule("electrical.power_output", "electrical.power_input", voltage_range)
     pack.compatibility_rule("electrical.pwm_output", "electrical.pwm_input", logic_level)
-    pack.compatibility_rule("mechanical.threaded_male", "mechanical.threaded_female", same_thread)
-    pack.compatibility_rule("mechanical.clearance_hole", "mechanical.threaded_male", same_thread)
-    pack.compatibility_rule("mechanical.clearance_hole", "mechanical.threaded_male", clearance)
-    pack.compatibility_rule("mechanical.panel_cutout", "mechanical.panel_mount", cutout_size)
     pack.compatibility_rule("mechanical.servo_spline", "mechanical.horn_mount", same_teeth)
     pack.compatibility_rule("mechanical.servo_body", "mechanical.servo_pocket", same_size)
 
@@ -189,14 +173,6 @@ def _domain(port_type: str) -> Domain:
 def _quantity(port: Port, name: str) -> Quantity | None:
     parameter = port.properties.get(name)
     return parameter.value if parameter and isinstance(parameter.value, Quantity) else None
-
-
-def _nominal_diameter(thread: str) -> Quantity | None:
-    """``"M3"`` -> 3 mm; None if the designation is not a metric thread."""
-    try:
-        return Quantity(value=float(thread.removeprefix("M")), unit="mm")
-    except ValueError:
-        return None
 
 
 # --- Model-level validator -------------------------------------------------------------
@@ -255,34 +231,6 @@ def logic_level(ctx: ConnectionContext) -> list[Finding]:
     if level.to_pint() >= FIVE_VOLT_LOGIC_MIN:
         return []
     return [error("fixture.logic_level_too_low", f"{level} logic output drives a 5 V-only input")]
-
-
-def same_thread(ctx: ConnectionContext) -> list[Finding]:
-    """Both sides name the same thread (an M3 screw into an M3 insert or M3 hole)."""
-    a, b = (p.properties["thread"].value for p in (ctx.port_a, ctx.port_b))
-    if a == b:
-        return []
-    return [error("fixture.thread_mismatch", f"{a} thread does not fit {b}")]
-
-
-def clearance(ctx: ConnectionContext) -> list[Finding]:
-    """A clearance hole must be wider than the thread's nominal diameter."""
-    hole = _quantity(ctx.port_a, "hole_diameter")
-    thread = ctx.port_b.properties["thread"].value
-    nominal = _nominal_diameter(str(thread))
-    if hole is None or nominal is None or hole.to_pint() > nominal.to_pint():
-        return []
-    return [error("fixture.no_clearance", f"{hole} hole for an {thread} thread")]
-
-
-def cutout_size(ctx: ConnectionContext) -> list[Finding]:
-    """A cutout must not be smaller than the part mounted through it."""
-    findings: list[Finding] = []
-    for name in ("width", "height"):
-        cut, part = _quantity(ctx.port_a, name), _quantity(ctx.port_b, name)
-        if cut and part and cut.to_pint() < part.to_pint():
-            findings.append(error("fixture.cutout_too_small", f"cutout {name} {cut} < part {part}"))
-    return findings
 
 
 def _same(ctx: ConnectionContext, name: str) -> list[Finding]:

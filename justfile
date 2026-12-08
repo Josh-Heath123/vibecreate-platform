@@ -50,10 +50,14 @@ typecheck:
     uv run --directory {{backend}} mypy
     pnpm --dir {{frontend}} typecheck
 
-# Run back-end (pytest) and front-end (Vitest, single run) tests
+# Run back-end (pytest) and front-end (Vitest, single run) tests; Docker tests excluded
 test:
     uv run --directory {{backend}} pytest
     pnpm --dir {{frontend}} test
+
+# Run the back-end tests that need Docker and the CAD image (build it with `just cad-image`)
+test-docker:
+    uv run --directory {{backend}} pytest -m docker
 
 # Check import boundaries between core, packs, catalog and api
 boundaries:
@@ -61,6 +65,14 @@ boundaries:
 
 # Run every quality check: lint, typecheck, boundaries, test
 check: lint typecheck boundaries test
+
+# Build the CAD sandbox image (build123d, trimesh)
+cad-image:
+    docker build -t vibecreate-cad:latest infra/images/cad
+
+# Generate R1's enclosure in the CAD sandbox; prints findings and the STEP/STL paths
+cad-r1 profile="generic_bedslinger_220":
+    uv run --directory {{backend}} python scripts/cad_r1.py --profile {{profile}}
 
 # Start local services (Postgres) and wait until healthy
 db-up:

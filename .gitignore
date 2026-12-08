@@ -36,3 +36,6 @@ desktop.ini
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Local artefact store and other run-time data
+var/

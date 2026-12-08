@@ -26,6 +26,19 @@ from vibecreate.core.packs.registry import PackRegistry
 PROJECT_ID = "r1_enclosure"
 CORNERS = range(1, 5)
 BUTTONS = range(1, 3)
+PRINTER_PROFILE = "generic_bedslinger_220"
+
+# Positions are in the board frame (origin at a board corner); cutouts by their centre.
+HOLE_POSITIONS = {1: (3.5, 3.5), 2: (66.5, 3.5), 3: (3.5, 46.5), 4: (66.5, 46.5)}
+WINDOW_POSITION = (35, 32)
+BUTTON_POSITIONS = {1: (15, 12), 2: (55, 12)}
+
+REQ_CLEARANCE = Requirement(
+    id="req_clearance",
+    name="Internal clearance",
+    text="At least 2 mm clearance between the board and the enclosure walls.",
+    target=ValueTarget(value=q(2, "mm"), comparison="ge"),
+)
 
 
 REQ_WALL = Requirement(
@@ -44,12 +57,7 @@ REQ_BUILD_VOLUME = Requirement(
 
 def _requirements_and_functions() -> ChangeSet:
     nodes: list[Node] = [
-        Requirement(
-            id="req_clearance",
-            name="Internal clearance",
-            text="At least 2 mm clearance between the board and the enclosure walls.",
-            target=ValueTarget(value=q(2, "mm"), comparison="ge"),
-        ),
+        REQ_CLEARANCE,
         REQ_WALL,
         REQ_BUILD_VOLUME,
         Function(id="fn_hold_board", name="Hold board"),
@@ -77,13 +85,21 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_board",
             name="Board",
-            kind="purchased_part.board",
+            kind="mechanical.board",
+            parameters=params(
+                length=q(70, "mm"),
+                width=q(50, "mm"),
+                thickness=q(1.6, "mm"),
+                component_height=q(12, "mm"),
+            ),
             ports=[
                 port(
                     f"prt_board_hole_{i}",
                     "mechanical.clearance_hole",
                     hole_diameter=q(3.2, "mm"),
                     thread="M3",
+                    x=q(HOLE_POSITIONS[i][0], "mm"),
+                    y=q(HOLE_POSITIONS[i][1], "mm"),
                 )
                 for i in CORNERS
             ],
@@ -120,8 +136,14 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_base",
             name="Printed base",
-            kind="printed_part",
-            parameters=params(material="PLA", wall_thickness=q(2.4, "mm"), max_extent=q(110, "mm")),
+            kind="mechanical.printed_part",
+            parameters=params(
+                material="PLA",
+                wall_thickness=q(2.4, "mm"),
+                max_extent=q(110, "mm"),
+                clearance=q(2, "mm"),
+                standoff_height=q(5, "mm"),
+            ),
             ports=[
                 *(
                     port(f"prt_base_boss_{i}", "mechanical.insert_boss", outer_diameter=q(4, "mm"))
@@ -133,7 +155,7 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_lid",
             name="Printed lid",
-            kind="printed_part",
+            kind="mechanical.printed_part",
             parameters=params(material="PLA", wall_thickness=q(2.4, "mm")),
             ports=[
                 port(
@@ -141,6 +163,8 @@ def _components() -> ChangeSet:
                     "mechanical.panel_cutout",
                     width=q(31, "mm"),
                     height=q(16, "mm"),
+                    x=q(WINDOW_POSITION[0], "mm"),
+                    y=q(WINDOW_POSITION[1], "mm"),
                 ),
                 *(
                     port(
@@ -148,6 +172,8 @@ def _components() -> ChangeSet:
                         "mechanical.panel_cutout",
                         width=q(6.5, "mm"),
                         height=q(6.5, "mm"),
+                        x=q(BUTTON_POSITIONS[j][0], "mm"),
+                        y=q(BUTTON_POSITIONS[j][1], "mm"),
                     )
                     for j in BUTTONS
                 ),
@@ -158,7 +184,7 @@ def _components() -> ChangeSet:
             Component(
                 id=f"cmp_screw_{i}",
                 name=f"M3 x 8 screw {i}",
-                kind="purchased_part.screw",
+                kind="mechanical.fastener",
                 parameters=params(length=q(8, "mm")),
                 ports=[port(f"prt_screw_{i}_thread", "mechanical.threaded_male", thread="M3")],
             )
@@ -168,7 +194,7 @@ def _components() -> ChangeSet:
             Component(
                 id=f"cmp_insert_{i}",
                 name=f"M3 heat-set insert {i}",
-                kind="purchased_part.heat_set_insert",
+                kind="mechanical.insert",
                 ports=[
                     port(f"prt_insert_{i}_thread", "mechanical.threaded_female", thread="M3"),
                     port(
@@ -198,6 +224,7 @@ def _components() -> ChangeSet:
         operations=add_nodes(nodes, "chosen to realise the functions")
         + add_edges(edges, "link components to what they realise and satisfy")
         + [
+            _with_subject(REQ_CLEARANCE, Subject(node_id="cmp_base", parameter="clearance")),
             _with_subject(REQ_WALL, Subject(node_id="cmp_base", parameter="wall_thickness")),
             _with_subject(REQ_BUILD_VOLUME, Subject(node_id="cmp_base", parameter="max_extent")),
         ],
@@ -231,8 +258,10 @@ def _processes_and_guide() -> ChangeSet:
         Process(
             id=f"prc_print_{part}",
             name=f"Print {part}",
-            kind="fdm_print",
-            parameters=params(layer_height=q(0.2, "mm"), infill_percent=20),
+            kind="fdm.print",
+            parameters=params(
+                layer_height=q(0.2, "mm"), infill_percent=20, printer_profile=PRINTER_PROFILE
+            ),
         )
         for part in ("base", "lid")
     ]

@@ -60,12 +60,12 @@ def test_r1_content(r1: ProjectVersion, registry: PackRegistry) -> None:
         "test": 1,
     }
     assert kinds == {
-        "purchased_part.board": 1,
+        "mechanical.board": 1,
         "purchased_part.display": 1,
         "purchased_part.button": 2,
-        "printed_part": 2,
-        "purchased_part.screw": 4,
-        "purchased_part.heat_set_insert": 4,
+        "mechanical.printed_part": 2,
+        "mechanical.fastener": 4,
+        "mechanical.insert": 4,
     }
     assert len(r1.edges) == 26
     assert {connection_domain(r1, c, registry) for c in r1.connections()} == {"mechanical"}

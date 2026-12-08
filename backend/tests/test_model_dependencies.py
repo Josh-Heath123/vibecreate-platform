@@ -27,6 +27,7 @@ from vibecreate.core.model.nodes import (
     Function,
     Net,
     Node,
+    Parameters,
     Port,
 )
 from vibecreate.core.model.project import ProjectVersion
@@ -209,7 +210,13 @@ def test_changes_between_reports_port_property_names(r1: ProjectVersion) -> None
     board = r1.node("cmp_board")
     assert isinstance(board, Component)
     holes = tuple(
-        p.model_copy(update={"properties": params(hole_diameter=q(2.7, "mm"), thread="M2.5")})
+        p.model_copy(
+            update={
+                "properties": Parameters(
+                    {**p.properties, **params(hole_diameter=q(2.7, "mm"), thread="M2.5")}
+                )
+            }
+        )
         for p in board.ports
     )
     after = replace_node(r1, board.model_copy(update={"ports": holes, "name": "Board v2"}))
@@ -266,7 +273,13 @@ def test_r1_board_thread_change(r1: ProjectVersion, registry: PackRegistry) -> N
     board = r1.node("cmp_board")
     assert isinstance(board, Component)
     m25 = tuple(
-        p.model_copy(update={"properties": params(hole_diameter=q(2.7, "mm"), thread="M2.5")})
+        p.model_copy(
+            update={
+                "properties": Parameters(
+                    {**p.properties, **params(hole_diameter=q(2.7, "mm"), thread="M2.5")}
+                )
+            }
+        )
         for p in board.ports
     )
     # The change on its own leaves the screws mismatched, so build it leniently.
@@ -299,7 +312,12 @@ def test_r1_one_hole_thread_change_couples_only_through_that_hole(
     board = r1.node("cmp_board")
     assert isinstance(board, Component)
     m25 = port(
-        "prt_board_hole_1", "mechanical.clearance_hole", hole_diameter=q(3.2, "mm"), thread="M2.5"
+        "prt_board_hole_1",
+        "mechanical.clearance_hole",
+        hole_diameter=q(3.2, "mm"),
+        thread="M2.5",
+        x=q(3.5, "mm"),
+        y=q(3.5, "mm"),
     )
     ports = tuple(m25 if p.id == m25.id else p for p in board.ports)
     changes = changes_between(r1, replace_node(r1, board.model_copy(update={"ports": ports})))

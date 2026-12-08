@@ -1,0 +1,11 @@
+{
+  "name": "Generic small printer 180 x 180 x 180 mm",
+  "build_volume": {
+    "x": {"value": 180, "unit": "mm"},
+    "y": {"value": 180, "unit": "mm"},
+    "z": {"value": 180, "unit": "mm"}
+  },
+  "nozzle_diameter": {"value": 0.4, "unit": "mm"},
+  "layer_height": {"value": 0.2, "unit": "mm"},
+  "notes": "Example profile for a compact printer."
+}
