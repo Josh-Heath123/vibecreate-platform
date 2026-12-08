@@ -206,7 +206,7 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_firmware",
             name="Logger firmware",
-            kind="firmware_module",
+            kind="firmware.module",
             parameters=params(log_interval=q(10, "s")),
             ports=(port("prt_firmware_api", "data.http_server"),),
         ),

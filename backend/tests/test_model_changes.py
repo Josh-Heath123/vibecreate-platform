@@ -1023,7 +1023,7 @@ R2_DESCRIBE_EXPECTED = """\
 ~ Component cmp_sensor "Temperature and humidity sensor (ADDR high)" (purchased_part.sensor) -- ADDR pin tied high
   ~ cmp_sensor.name: Temperature and humidity sensor -> Temperature and humidity sensor (ADDR high)
   ~ cmp_sensor.prt_sensor_i2c.address: 68 -> 69
-~ Component cmp_firmware "Logger firmware" (firmware_module) -- finer logging
+~ Component cmp_firmware "Logger firmware" (firmware.module) -- finer logging
   ~ cmp_firmware.parameters.log_interval: 10 s -> 5 s
 + Decision dec_sensor_address "Sensor at 0x45" -- record why
 + Edge edg_dec_sensor_address__references__cmp_sensor: dec_sensor_address "Sensor at 0x45" --references--> cmp_sensor "Temperature and humidity sensor (ADDR high)" -- about"""  # noqa: E501

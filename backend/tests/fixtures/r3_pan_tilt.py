@@ -178,7 +178,7 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_firmware",
             name="Firmware",
-            kind="firmware_module",
+            kind="firmware.module",
             ports=[port("prt_firmware_api", "data.http_server")],
         ),
         Component(

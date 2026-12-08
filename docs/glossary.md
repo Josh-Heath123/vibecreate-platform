@@ -12,9 +12,16 @@
   (for example a fastened joint on `thread`). When one of those properties changes on a port of the
   link, the components on the other side count as changed too, and the walk continues across their
   own links. Ports on a coupled link should all use the coupled property names (a pack convention).
+- **Board file**: data describing an MCU board: its usable GPIO pins, each with its capabilities
+  (`digital_out`, `pwm`, `adc`, `input_only`, `strapping`), and how firmware is built for it. A JSON
+  file in the electronics pack's format; its ID is the file name. Its pins become `electrical.gpio`
+  ports with those capabilities as port properties.
 - **Core**: the domain-agnostic part of the back end.
 - **Finding identity**: `(code, node IDs, port IDs, rule)`. A change set is rejected only for error
   findings whose identity was not already present on the previous version.
+- **Firmware module**: a `firmware.module` component: the software on one MCU. The firmware
+  generator reads what it drives from the model (the MCU it `depends_on`, what is wired to the
+  MCU's GPIO ports, the requirements on those parts) and builds a PlatformIO project from templates.
 - **Function**: something the product must do, independent of the solution.
 - **Generator**: pack code that turns part of the model into files: `read` the model, run a sandboxed
   `job`, and say which output files become `artefacts`. Run with `run_generator`, which returns a

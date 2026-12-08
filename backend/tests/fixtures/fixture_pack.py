@@ -1,8 +1,9 @@
 """A test-only pack: what R1-R3 need that no real pack provides yet.
 
 It registers through the same ``PackRegistrar`` API a real pack under ``packs/`` uses.
-The real ``mechanical``, ``fdm`` and ``electronics`` packs provide the enclosure kinds,
-the print process and the electrical kinds and types with their rules;
+The real ``mechanical``, ``fdm``, ``electronics`` and ``firmware`` packs provide the
+enclosure kinds, the print process, the electrical kinds and types with their rules and
+the firmware module;
 :func:`register_all` registers them all with this one.
 """
 
@@ -18,14 +19,13 @@ from vibecreate.core.packs.registry import (
     ValidatorContext,
 )
 from vibecreate.core.validation.findings import Finding, error
-from vibecreate.packs import electronics, fdm, mechanical
+from vibecreate.packs import electronics, fdm, firmware, mechanical
 
 PACK = "fixture"
 
 LENGTH = PropertySpec(kind="quantity", dimension="length")
 ANGLE = PropertySpec(kind="quantity", dimension="angle", required=False)
 TORQUE = PropertySpec(kind="quantity", dimension="torque")
-TIME = PropertySpec(kind="quantity", dimension="time", required=False)
 NUMBER = PropertySpec(kind="number")
 STRING = PropertySpec(kind="string")
 
@@ -40,7 +40,6 @@ COMPONENT_KINDS: dict[str, dict[str, PropertySpec]] = {
     "purchased_part.pulley": {},
     "purchased_part.belt": {},
     "carriage": {},
-    "firmware_module": {"log_interval": TIME},
     "web_app": {},
 }
 
@@ -98,6 +97,7 @@ def register_all(registry: PackRegistry, profiles: fdm.Profiles | None = None) -
     mechanical.register(registry.for_pack(mechanical.PACK))
     fdm.register(registry.for_pack(fdm.PACK), profiles)
     electronics.register(registry.for_pack(electronics.PACK))
+    firmware.register(registry.for_pack(firmware.PACK))
     register(registry)
 
 

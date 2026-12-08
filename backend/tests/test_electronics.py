@@ -13,7 +13,7 @@ from fixtures.wiring import PAN_SIGNAL, apply_update, move_wire, net
 from vibecreate.core.model.nodes import Component, Parameter
 from vibecreate.core.model.project import ProjectVersion, validate
 from vibecreate.core.packs.registry import PackRegistry
-from vibecreate.packs import electronics, fdm, mechanical
+from vibecreate.packs import electronics, fdm, firmware, mechanical
 from vibecreate.packs.electronics import DEFAULT_BOARD, gpio_ports, load_boards, mcu_board
 
 
@@ -198,6 +198,7 @@ def test_boards_are_configurable(tmp_path: Path, r3: ProjectVersion) -> None:
     electronics.register(
         registry.for_pack(electronics.PACK), boards=load_boards(tmp_path, include_bundled=False)
     )
+    firmware.register(registry.for_pack(firmware.PACK))
     fixture_pack.register(registry)
 
     assert codes(validate(r3, registry)) == ["electronics.unknown_board"]
