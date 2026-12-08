@@ -32,6 +32,8 @@ just db-up     # start Postgres 16 in Docker (not used by the code yet)
 just db-down   # stop it
 ```
 
+If port 5432 is already in use, set `POSTGRES_PORT` in `.env` (see `.env.example`).
+
 `just dev` serves the page at http://localhost:5173, which shows the back-end health.
 Press Ctrl+C to stop both servers. Run `just` to list every recipe.
 
