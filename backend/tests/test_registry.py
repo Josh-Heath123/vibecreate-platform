@@ -141,4 +141,7 @@ def test_finding_helpers_and_identity() -> None:
     assert findings[2].severity == "info"
     assert has_errors(findings)
     assert not has_errors(findings[:1])
-    assert findings[1].key == ("e.code", ("cmp_a", "cmp_b"), ("prt_y", "prt_z"))
+    assert findings[1].key == ("e.code", ("cmp_a", "cmp_b"), ("prt_y", "prt_z"), None)
+    with_rule = error("e.code", "broken", "cmp_b", "cmp_a", port_ids=["prt_z", "prt_y"], rule="p:r")
+    assert with_rule.key == ("e.code", ("cmp_a", "cmp_b"), ("prt_y", "prt_z"), "p:r")
+    assert with_rule.key[:3] == findings[1].key[:3]

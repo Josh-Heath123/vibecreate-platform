@@ -157,6 +157,7 @@ def _run_pack_code(
                 f"pack {pack!r} rule {name!r} raised {type(exc).__name__}: {exc}",
                 *node_ids,
                 port_ids=port_ids,
+                rule=f"{pack}:{name}",
             )
         ]
 

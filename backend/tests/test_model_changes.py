@@ -693,7 +693,10 @@ def test_a_version_with_a_known_error_accepts_an_unrelated_change(
     # A stricter rule registered after the fact: R1 now has two known errors.
     registry.for_pack("strict").validator("no_pla", no_pla)
     known = [f.key for f in validate(r1, registry) if f.severity == "error"]
-    assert known == [("strict.no_pla", ("cmp_base",), ()), ("strict.no_pla", ("cmp_lid",), ())]
+    assert known == [
+        ("strict.no_pla", ("cmp_base",), (), None),
+        ("strict.no_pla", ("cmp_lid",), (), None),
+    ]
 
     unrelated = apply_change_set(
         r1, change(AddNode(node=Function(id="fn_mount", name="Wall mount"), reason="new")), registry
@@ -715,7 +718,7 @@ def test_a_version_with_a_known_error_accepts_an_unrelated_change(
         registry,
     )
     assert not blocked.ok
-    assert [f.key for f in blocked.new_errors] == [("strict.no_pla", ("cmp_spacer",), ())]
+    assert [f.key for f in blocked.new_errors] == [("strict.no_pla", ("cmp_spacer",), (), None)]
     assert len(blocked.pre_existing_errors) == 2
 
 
@@ -762,12 +765,36 @@ def test_a_crashing_rule_becomes_a_finding(r1: ProjectVersion) -> None:
         "pack 'buggy' rule 'broken_rule' raised ZeroDivisionError: division by zero"
     )
     assert findings[1].message == "pack 'buggy' rule 'everything' raised KeyError: 'missing'"
+    assert [f.rule for f in findings] == ["buggy:broken_rule", "buggy:everything"]
     # The same failure on the previous version is not new, so the project stays editable.
     result = apply_change_set(
         r1, change(AddNode(node=Function(id="fn_x", name="x"), reason="x")), lenient
     )
     assert result.ok
     assert len(result.pre_existing_errors) == 2
+
+
+def test_a_second_crashing_validator_is_a_new_error(r1: ProjectVersion) -> None:
+    def crashes_on_mounts(version: ProjectVersion, ctx: ValidatorContext) -> list[Finding]:
+        if version.node("fn_mount") is not None:
+            raise ValueError("cannot handle mounts")
+        return []
+
+    lenient = PackRegistry()
+    fixture_pack.register(lenient)
+    lenient.for_pack("buggy").validator("everything", broken_validator)
+    lenient.for_pack("buggy").validator("mounts", crashes_on_mounts)
+    known = validate(r1, lenient)
+    assert [f.rule for f in known] == ["buggy:everything"]
+
+    result = apply_change_set(
+        r1, change(AddNode(node=Function(id="fn_mount", name="Mount"), reason="x")), lenient
+    )
+
+    # Both failures have code pack.rule_failed and no node IDs; the rule tells them apart.
+    assert not result.ok
+    assert [(f.code, f.rule) for f in result.new_errors] == [("pack.rule_failed", "buggy:mounts")]
+    assert [f.rule for f in result.pre_existing_errors] == ["buggy:everything"]
 
 
 def test_a_crashing_rule_raises_in_strict_mode(r1: ProjectVersion, registry: PackRegistry) -> None:
