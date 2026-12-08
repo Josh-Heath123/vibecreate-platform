@@ -1,14 +1,14 @@
 # TASK-0001 report: Repository foundations
 
-Branch: task/0001-foundations    Commits: c6bfe50 d18009b 6d5771c 4218450 f670bee ea0f567 151fe20 d94eef9 24c7d6b (+ this report)    Date: 2026-12-08
+Branch: task/0001-foundations    Commits: c6bfe50 d18009b 6d5771c 4218450 f670bee ea0f567 151fe20 d94eef9 24c7d6b 512ac2f 5bf7bdc (+ this update)    Date: 2026-12-08
 
 ## Summary
 The repository is now a working monorepo: a FastAPI back end with the agreed `vibecreate`
 package layout and import-boundary contracts, a Vite + React front end that shows back-end
 health, a `justfile`, a Postgres 16 compose service, CI, and Claude Code project config.
 `just setup` and `just check` pass from a fresh clone. All acceptance criteria are met
-except two items verified indirectly (see the criteria list): the rendered page in a real
-browser, and the CI run, which is pending on the pull request.
+and CI passes on PR #1. One item was verified indirectly: the rendered page has not been
+viewed in a real browser (tests and curl cover it; see the criteria list).
 
 ## Files changed
 - `.gitignore`, `.gitattributes`, `.editorconfig`, `.env.example` - repository hygiene (req. 2).
@@ -119,8 +119,8 @@ error: Recipe `boundaries` failed on line 60 with exit code 1
 - [x] Boundary check proven for core->packs and pack->pack - output above, both reverted.
 - [x] `just db-up` starts Postgres, `docker compose ps` shows it healthy, `just db-down`
   stops it - verified with `POSTGRES_PORT=55432` because 5432 is in use locally.
-- [ ] CI workflow passes on the pull request - pending; workflow is valid YAML and its steps
-  mirror `just check` (+ build).
+- [x] CI workflow passes on the pull request - PR #1, run 48002758930: Back end pass,
+  Front end pass. (The first run failed to resolve `astral-sh/setup-uv@v10`; fixed in 5bf7bdc.)
 - [x] `claude doctor` reports no settings errors; `/task` is available - doctor clean; a
   headless `claude -p` session in the repo reports `/task` with its description, and it
   appears in this session's skill list.
