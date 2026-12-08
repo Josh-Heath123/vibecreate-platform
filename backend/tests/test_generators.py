@@ -181,6 +181,24 @@ def test_regenerating_after_a_change_updates_the_same_artefact(
     assert validate(v3, toy_registry) == []
 
 
+def test_each_artefact_is_generated_from_its_own_inputs(
+    toy: ProjectVersion, toy_registry: PackRegistry, store: LocalArtefactStore
+) -> None:
+    def part_only(inputs: GeneratorInputs[float], result: JobResult) -> list[ArtefactDraft]:
+        return [replace(d, inputs=frozenset({"cmp_part"})) for d in artefacts(inputs, result)]
+
+    toy_registry.for_pack("toy").generator("toy.own", replace(TOY, artefacts=part_only))
+
+    change_set = run_generator(toy, toy_registry, "toy.own", "cmp_part", FakeJobRunner(make), store)
+
+    assert isinstance(change_set, ChangeSet)
+    added = [op.edge for op in change_set.operations if isinstance(op, AddEdge)]
+    assert [(e.type, e.target) for e in added] == [
+        ("represents", "cmp_part"),
+        ("generated_from", "cmp_part"),  # not fn_hold, which was read but not used
+    ]
+
+
 def test_regenerating_an_unchanged_model_changes_nothing(
     toy: ProjectVersion, toy_registry: PackRegistry, store: LocalArtefactStore
 ) -> None:
@@ -257,6 +275,15 @@ def bad_drafts(inputs: GeneratorInputs[float], result: JobResult) -> list[Artefa
             values=FrozenDict({"sha256": "forged"}),
         ),
         ArtefactDraft(file="extra", media_type="text/plain", node_id="cmp_part"),
+        ArtefactDraft(
+            file="part.txt",
+            media_type="text/plain",
+            node_id="cmp_part",
+            inputs=frozenset({"cmp_part", "cmp_unread"}),
+        ),
+        ArtefactDraft(
+            file="part.txt", media_type="text/plain", node_id="cmp_part", inputs=frozenset()
+        ),
     ]
 
 
@@ -268,12 +295,14 @@ def test_drafts_are_checked(
 
     findings = run_generator(toy, toy_registry, "toy.bad", "cmp_part", runner, store)
 
-    assert codes(findings) == ["generator.bad_draft"] * 4
+    assert codes(findings) == ["generator.bad_draft"] * 6
     assert isinstance(findings, list)
     assert "cmp_elsewhere, which was not read" in findings[0].message
     assert "fn_hold, which is not a component" in findings[1].message
     assert "reserved values ['sha256']" in findings[2].message
     assert "has no extension" in findings[3].message
+    assert "inputs that were not read: ['cmp_unread']" in findings[4].message
+    assert "has no inputs" in findings[5].message
     assert list(store.root.iterdir()) == []  # nothing stored
 
 

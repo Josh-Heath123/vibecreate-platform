@@ -4,7 +4,8 @@
 stores the output files by content hash and returns one change set that adds or updates
 an Artefact node per file, with a ``represents`` edge to the component the file is a
 model of and a ``generated_from`` edge (carrying ``input_version``) to every node the
-generator read. It never applies the change set: that stays with
+file was made from: the draft's own ``inputs``, or everything the generator read. It
+never applies the change set: that stays with
 :func:`vibecreate.core.model.changes.apply_change_set`.
 
 Artefact IDs are derived from the generator, the node a file belongs to and the file
@@ -174,6 +175,19 @@ def _check_drafts(
                     target_id,
                 )
             )
+        outside = sorted((draft.inputs or frozenset()) - inputs.read)
+        if outside:
+            findings.append(
+                error(
+                    "generator.bad_draft",
+                    f"{name}: {draft.file!r} lists inputs that were not read: {outside}",
+                    target_id,
+                )
+            )
+        elif draft.inputs is not None and not draft.inputs:
+            findings.append(
+                error("generator.bad_draft", f"{name}: {draft.file!r} has no inputs", target_id)
+            )
         if RESERVED_VALUES & draft.values.keys():
             findings.append(
                 error(
@@ -238,7 +252,7 @@ def _artefact_operations(
             target=node_id,
             input_version=nodes[node_id].updated_in,
         )
-        for node_id in sorted(inputs.read)
+        for node_id in sorted(inputs.read if draft.inputs is None else draft.inputs)
     }
     existing = {e.id: e for e in version.edges if e.source == art_id}
     for edge in existing.values():

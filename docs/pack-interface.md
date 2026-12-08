@@ -41,7 +41,7 @@ A `GeneratorSpec` (`core/packs/generators.py`) has three pure parts:
 | --- | --- | --- |
 | `read` | `(version, target_id) -> GeneratorInputs[T] \| list[Finding]` | Collects the inputs from the model, plus the IDs of every node it read. Findings for anything missing |
 | `job` | `(inputs) -> JobSpec` | The sandbox job: image, command, input files, limits |
-| `artefacts` | `(inputs, result) -> list[ArtefactDraft]` | Which output files become Artefact nodes: file, media type, the node each belongs to, and values to record |
+| `artefacts` | `(inputs, result) -> list[ArtefactDraft]` | Which output files become Artefact nodes: file, media type, the component each represents, the nodes each was made from (`inputs`), and values to record |
 
 `artefacts` gets the inputs as well as the job result, so which node a file belongs to
 comes from the model, never from the sandboxed job's output.
@@ -51,7 +51,9 @@ reads, runs the job through a `JobRunner`, stores every artefact file in an
 `ArtefactStore` (content-addressed: `<sha256>.<ext>`) and returns **one change set** that
 adds or updates an Artefact node per draft, with a `represents` edge to the component
 the file is a model of and a `generated_from` edge carrying `input_version` to every node
-that was read. It never applies the change set. Failures are
+the file was made from. A draft's `inputs` name those nodes: a subset of what `read`
+returned (anything else is `generator.bad_draft`), or `None` for all of it. Declaring
+inputs per file keeps one part's files fresh when only another part changes. It never applies the change set. Failures are
 findings (`generator.*`, or `pack.rule_failed` for a generator part that raised).
 
 - Artefact IDs are stable: `art_<generator>__<node>__<file>` (non-alphanumerics become

@@ -8,7 +8,10 @@ follows the model:
 - the base's lid joint -> snap fit -> the lid (its wall thickness and its panel cutouts).
 
 It reads the board's size, thickness and component height, and the base's wall
-thickness, clearance and standoff height. Anything missing is a finding. Nothing here is
+thickness, clearance and standoff height. It records which nodes each part was made
+from: the base from the base, the board and the hole chains; the lid from the lid, its
+snap fit, the base (wall and clearance set its outer size) and the board (its size). So
+a change to the lid leaves the base's files fresh. Anything missing is a finding. Nothing here is
 specific to one product: any board with any number of holes and cutouts works.
 
 The CAD itself runs in the sandbox (``cad/enclosure_job.py``); this module only builds
@@ -92,6 +95,8 @@ class EnclosureInputs:
     holes: tuple[MountingHole, ...]
     cutouts: tuple[Cutout, ...]
     read: frozenset[str]
+    base_read: frozenset[str]
+    lid_read: frozenset[str]
 
 
 class _Reader:
@@ -166,6 +171,7 @@ def enclosure_inputs(version: ProjectVersion, enclosure_id: str) -> EnclosureInp
     r.read.add(base.id)
 
     holes, boards = _holes(r, base)
+    hole_chains = frozenset(r.read)
     lid = _lid(r, base)
     if len(boards) != 1:
         found = ", ".join(sorted(b.id for b in boards)) or "none"
@@ -196,6 +202,7 @@ def enclosure_inputs(version: ProjectVersion, enclosure_id: str) -> EnclosureInp
     findings = _check_positions(base, lid, board, holes, cutouts, length, width, clearance)
     if findings:
         return findings
+    shared = {base.id, board.id}
     return EnclosureInputs(
         base_id=base.id,
         lid_id=lid.id,
@@ -211,6 +218,8 @@ def enclosure_inputs(version: ProjectVersion, enclosure_id: str) -> EnclosureInp
         holes=tuple(holes),
         cutouts=cutouts,
         read=frozenset(r.read),
+        base_read=hole_chains | shared,
+        lid_read=frozenset(r.read - hole_chains) | shared,
     )
 
 
@@ -379,6 +388,7 @@ def artefacts(inputs: GeneratorInputs[EnclosureInputs], result: JobResult) -> li
     """STEP and STL per part, with the manifest's values (lengths and volume with units)."""
     manifest = json.loads(result.outputs["manifest.json"])
     node_ids = {"base": inputs.values.base_id, "lid": inputs.values.lid_id}
+    made_from = {"base": inputs.values.base_read, "lid": inputs.values.lid_read}
     drafts: list[ArtefactDraft] = []
     for part in PARTS:
         entry = manifest["parts"][part]
@@ -401,6 +411,7 @@ def artefacts(inputs: GeneratorInputs[EnclosureInputs], result: JobResult) -> li
                     node_id=node_ids[part],
                     name=f"Enclosure {part} ({extension.upper()})",
                     values=FrozenDict(values),
+                    inputs=made_from[part],
                 )
             )
     return drafts

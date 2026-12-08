@@ -123,16 +123,22 @@ def test_reads_r1(r1: ProjectVersion) -> None:
         ("prt_lid_button_hole_2", q(6.5, "mm"), q(6.5, "mm")),
     ]
     # Everything that was read, and nothing else (no display, buttons or requirements).
-    assert inputs.read == {
-        "cmp_base",
-        "cmp_lid",
-        "cmp_board",
-        "con_lid_rim__base_rim",
+    hole_chains = {
         *(f"cmp_{p}_{i}" for p in ("insert", "screw") for i in range(1, 5)),
         *(f"con_insert_{i}_body__base_boss_{i}" for i in range(1, 5)),
         *(f"con_screw_{i}_thread__insert_{i}_thread" for i in range(1, 5)),
         *(f"con_board_hole_{i}__screw_{i}_thread" for i in range(1, 5)),
     }
+    assert inputs.read == {
+        "cmp_base",
+        "cmp_lid",
+        "cmp_board",
+        "con_lid_rim__base_rim",
+        *hole_chains,
+    }
+    # Each part's own inputs: the base never reads the lid; the lid never reads the holes.
+    assert inputs.base_read == {"cmp_base", "cmp_board", *hole_chains}
+    assert inputs.lid_read == {"cmp_lid", "con_lid_rim__base_rim", "cmp_base", "cmp_board"}
 
 
 def test_reads_a_different_board_with_three_holes_and_no_display(
@@ -322,6 +328,20 @@ def test_changing_the_wall_makes_artefacts_stale_and_regenerating_fixes_it(
     assert after["cmp_base/base.stl"].parameters["bounding_box_x"].value == q(80, "mm")
     assert validate(regenerated, registry) == []
     assert len(runner.specs) == 2
+
+
+def test_changing_only_the_lid_leaves_the_base_files_fresh(
+    r1: ProjectVersion, registry: PackRegistry, store: LocalArtefactStore
+) -> None:
+    generated = generate(r1, registry, FakeJobRunner(fake_cad), store).version
+    assert generated is not None
+
+    thicker_lid = update(generated, registry, "cmp_lid", wall_thickness=q(3, "mm"))
+
+    stale = {
+        key for key, a in artefacts(thicker_lid).items() if is_artefact_stale(thicker_lid, a.id)
+    }
+    assert stale == {"cmp_lid/lid.step", "cmp_lid/lid.stl"}
 
 
 def test_artefact_ids_are_stable(
