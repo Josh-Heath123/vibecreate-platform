@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from vibecreate.core.model.ids import require_prefix
 from vibecreate.core.model.nodes import NODE_TYPES
@@ -19,9 +19,10 @@ EdgeType = Literal[
     "satisfies",
     "realises",
     "part_of",
-    "connects",
+    "interfaces_with",
     "derived_from",
     "generated_from",
+    "produces",
     "verifies",
     "references",
     "depends_on",
@@ -29,7 +30,13 @@ EdgeType = Literal[
 
 
 class Edge(BaseModel):
-    """A directed relation ``source --type--> target`` between two nodes."""
+    """A directed relation ``source --type--> target`` between two nodes.
+
+    ``input_version`` is required on ``generated_from`` edges and forbidden on all others
+    (checked by validation, which reports ``edge.input_version_missing`` and
+    ``edge.input_version_not_allowed``): the version of the target node the source
+    artefact was generated from.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -37,6 +44,7 @@ class Edge(BaseModel):
     type: EdgeType
     source: str
     target: str
+    input_version: int | None = Field(default=None, ge=0)
 
     @field_validator("id")
     @classmethod
@@ -79,11 +87,15 @@ EDGE_RULES: dict[str, EdgeRule] = {
         _types("function", "subsystem", "component"),
         _types("function", "subsystem", "component"),
     ),
-    # A logical link between components that has no modelled ports. Not a dependency.
-    "connects": EdgeRule(False, _types("subsystem", "component"), _types("subsystem", "component")),
+    # A concept-level link, before ports exist. Physical links are Connections and Nets.
+    "interfaces_with": EdgeRule(
+        False, _types("subsystem", "function"), _types("subsystem", "function")
+    ),
     "derived_from": EdgeRule(True, _ANY, _ANY),
-    # An artefact is generated from model nodes (its provenance).
+    # An artefact is generated from model nodes (its provenance); carries input_version.
     "generated_from": EdgeRule(True, _types("artefact"), _ANY),
+    # A process makes or obtains a component; it is stale if the component changes.
+    "produces": EdgeRule(True, _types("process"), _types("component")),
     "verifies": EdgeRule(
         True,
         _types("test"),

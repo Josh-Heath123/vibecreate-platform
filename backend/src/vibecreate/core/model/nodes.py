@@ -1,7 +1,9 @@
 """Node types of the project model: the typed vertices of the engineering graph.
 
-Every node is immutable. Pack-extensible fields (``Component.kind``, ``Process.kind`` and
-``Port.port_type``) are plain strings checked against the pack registry by
+Every node is deeply immutable: sequences are tuples and mappings are
+:class:`~vibecreate.core.model.frozen.FrozenDict`. Pack-extensible fields
+(``Component.kind``, ``Process.kind``, ``Port.port_type``, ``Connection.connection_type``
+and ``Net.net_type``) are plain strings checked against the pack registry by
 :func:`vibecreate.core.model.project.validate`, never enums of product-specific values.
 Relations between nodes are :class:`~vibecreate.core.model.edges.Edge` objects, not fields.
 """
@@ -12,13 +14,14 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.ids import require_prefix
 from vibecreate.core.model.units import Quantity
 
 Source = Literal["user", "ai", "pack"]
 Status = Literal["proposed", "auto_checked", "approved", "verified"]
 Domain = Literal["mechanical", "electrical", "data"]
-Comparison = Literal["<", "<=", "==", ">=", ">"]
+Comparison = Literal["lt", "le", "eq", "ge", "gt"]
 
 ParameterValue = Quantity | bool | int | float | str
 """A parameter value: a quantity with units, or a plain bool, number or string.
@@ -29,19 +32,25 @@ quantities.
 
 
 class Parameter(BaseModel):
-    """A named value owned by a node, possibly derived from other values."""
+    """A value owned by a node or a port, possibly derived from other values.
+
+    A parameter has no name of its own: the key it is stored under is its name.
+    """
 
     model_config = ConfigDict(frozen=True)
 
-    name: str
     value: ParameterValue
     derived: bool = False
     expression: str | None = None
     """Free text in v0; not evaluated."""
 
 
+Parameters = FrozenDict[str, Parameter]
+"""Parameters or port properties, keyed by name."""
+
+
 class Port(BaseModel):
-    """A typed connection point on a component."""
+    """A typed connection point on a component. Its domain comes from its registered type."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -49,18 +58,12 @@ class Port(BaseModel):
     name: str
     port_type: str
     """Registered by a pack, for example ``<domain>.<interface>``."""
-    domain: Domain
-    properties: dict[str, Parameter] = {}
+    properties: Parameters = Parameters()
 
     @field_validator("id")
     @classmethod
     def _check_id(cls, value: str) -> str:
         return require_prefix(value, "port")
-
-    @model_validator(mode="after")
-    def _check_property_names(self) -> Self:
-        _check_names(self.properties)
-        return self
 
 
 class NodeBase(BaseModel):
@@ -71,30 +74,97 @@ class NodeBase(BaseModel):
     id: str
     name: str
     description: str = ""
-    parameters: dict[str, Parameter] = {}
+    parameters: Parameters = Parameters()
     source: Source = "user"
     status: Status = "proposed"
+    created_in: int = Field(default=0, ge=0)
+    """Version that added this node. Stamped by ``apply_change_set``; input is ignored."""
+    updated_in: int = Field(default=0, ge=0)
+    """Version that last added or updated this node. Stamped like ``created_in``."""
 
     @model_validator(mode="after")
     def _check_node(self) -> Self:
         require_prefix(self.id, _ID_KIND[type(self).__name__])
-        _check_names(self.parameters)
         return self
+
+
+class Subject(BaseModel):
+    """The value a requirement is about: a node parameter, or a port property of a node."""
+
+    model_config = ConfigDict(frozen=True)
+
+    node_id: str
+    parameter: str | None = None
+    port_id: str | None = None
+    property: str | None = None
+
+    @model_validator(mode="after")
+    def _check_form(self) -> Self:
+        by_parameter = self.parameter is not None
+        by_port = self.port_id is not None and self.property is not None
+        if by_parameter == by_port or (self.port_id is None) != (self.property is None):
+            raise ValueError("give either parameter, or port_id and property")
+        return self
+
+    def __str__(self) -> str:
+        if self.parameter is not None:
+            return f"{self.node_id}.{self.parameter}"
+        return f"{self.node_id}.{self.port_id}.{self.property}"
+
+
+_COMPARISON_SYMBOLS: dict[str, str] = {"lt": "<", "le": "<=", "eq": "==", "ge": ">=", "gt": ">"}
+
+
+class ValueTarget(BaseModel):
+    """A target value and how the subject value must compare to it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["value"] = "value"
+    value: Quantity
+    comparison: Comparison
+
+    def __str__(self) -> str:
+        return f"{_COMPARISON_SYMBOLS[self.comparison]} {self.value}"
+
+
+class RangeTarget(BaseModel):
+    """A target range; either bound may be open. Bounds are inclusive."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["range"] = "range"
+    min: Quantity | None = None
+    max: Quantity | None = None
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> Self:
+        if self.min is None and self.max is None:
+            raise ValueError("a range needs min, max or both")
+        if self.min is not None and self.max is not None:
+            low, high = self.min.to_pint(), self.max.to_pint()
+            if low.dimensionality != high.dimensionality:
+                raise ValueError("min and max must have the same dimension")
+            if low > high:
+                raise ValueError("min must not be greater than max")
+        return self
+
+    def __str__(self) -> str:
+        low = str(self.min) if self.min is not None else ""
+        high = str(self.max) if self.max is not None else ""
+        return f"{low} .. {high}".strip()
+
+
+Target = Annotated[ValueTarget | RangeTarget, Field(discriminator="kind")]
 
 
 class Requirement(NodeBase):
-    """A measurable need. ``target`` and ``comparison`` are given together or not at all."""
+    """A measurable need: text, and optionally the value it is about and its target."""
 
     type: Literal["requirement"] = "requirement"
     text: str
-    target: Quantity | None = None
-    comparison: Comparison | None = None
-
-    @model_validator(mode="after")
-    def _check_target(self) -> Self:
-        if (self.target is None) != (self.comparison is None):
-            raise ValueError("target and comparison must be given together")
-        return self
+    subject: Subject | None = None
+    target: Target | None = None
 
 
 class Function(NodeBase):
@@ -114,7 +184,7 @@ class Component(NodeBase):
 
     type: Literal["component"] = "component"
     kind: str
-    ports: list[Port] = []
+    ports: tuple[Port, ...] = ()
 
     def port(self, port_id: str) -> Port | None:
         """Return this component's port with ``port_id``, or None."""
@@ -130,6 +200,15 @@ class Connection(NodeBase):
     connection_type: str
 
 
+class Net(NodeBase):
+    """A typed link between two or more ports, such as a bus or a power rail."""
+
+    type: Literal["net"] = "net"
+    net_type: str
+    members: tuple[str, ...] = Field(min_length=2)
+    """Port IDs."""
+
+
 class Constraint(NodeBase):
     """A rule linking parameters. Text only in v0."""
 
@@ -138,12 +217,11 @@ class Constraint(NodeBase):
 
 
 class Artefact(NodeBase):
-    """A generated file with provenance: the node IDs and versions it was generated from."""
+    """A generated file. Its provenance is its ``generated_from`` edges."""
 
     type: Literal["artefact"] = "artefact"
     path: str
     media_type: str
-    inputs: dict[str, int] = {}
 
 
 class Process(NodeBase):
@@ -176,7 +254,7 @@ class Decision(NodeBase):
     type: Literal["decision"] = "decision"
     choice: str
     rationale: str
-    alternatives: list[str] = []
+    alternatives: tuple[str, ...] = ()
 
 
 class Issue(NodeBase):
@@ -193,6 +271,7 @@ Node = Annotated[
     | Subsystem
     | Component
     | Connection
+    | Net
     | Constraint
     | Artefact
     | Process
@@ -210,6 +289,7 @@ NODE_CLASSES: dict[str, type[NodeBase]] = {
     "subsystem": Subsystem,
     "component": Component,
     "connection": Connection,
+    "net": Net,
     "constraint": Constraint,
     "artefact": Artefact,
     "process": Process,
@@ -223,9 +303,3 @@ NODE_CLASSES: dict[str, type[NodeBase]] = {
 NODE_TYPES: frozenset[str] = frozenset(NODE_CLASSES)
 
 _ID_KIND: dict[str, str] = {cls.__name__: type_ for type_, cls in NODE_CLASSES.items()}
-
-
-def _check_names(parameters: dict[str, Parameter]) -> None:
-    for key, parameter in parameters.items():
-        if key != parameter.name:
-            raise ValueError(f"parameter key {key!r} does not match its name {parameter.name!r}")
