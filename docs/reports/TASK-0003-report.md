@@ -1,6 +1,6 @@
 # TASK-0003 report: Project model v0.2 revisions
 
-Branch: task/0003-model-v0-2    Commits: 2b75166 (docs, cherry-picked) c729427 00a7738 8ab478e e727f44 6d8bdbb b9eccf2 b4c7b8d 0e25d08 (+ this report)    Date: 2026-12-08
+Branch: task/0003-model-v0-2    Commits: 2b75166 (docs, cherry-picked) c729427 00a7738 8ab478e e727f44 6d8bdbb b9eccf2 b4c7b8d 0e25d08 dae9ccc; follow-ups 5f41291 993cf9b c11c112 50a279e ff5b5a8 2161088 (+ report update)    Date: 2026-12-08
 
 ## Summary
 The model kernel now implements v0.2 (ADR-0007):
@@ -16,7 +16,7 @@ The model kernel now implements v0.2 (ADR-0007):
 - the coupled change-impact walk and artefact staleness
 - the new unit aliases
 
-R1, R2 (new) and R3 build from empty through change sets with zero findings. `just check` passes with 221 backend tests (138 before).
+R1, R2 (new) and R3 build from empty through change sets with zero findings. `just check` passes with 227 backend tests (138 before TASK-0003, 221 before the thinker follow-ups).
 
 All acceptance criteria are met, with one agreed change: the TASK-0002 R3 expected set lost two nodes (`cmp_web_app` and `con_firmware_api__web_app_api`). The spec's walk can't produce them; I stopped and asked before changing the expectation, as §7.4 requires (see Deviations).
 
@@ -112,7 +112,7 @@ ADR candidates: decisions 2 and 3 (they extend the spec's change-impact section)
 ## Commands run and results
 | Command | Result |
 | --- | --- |
-| `just check` | pass: Ruff clean, mypy strict (49 files, no issues), import contracts 2 kept / 0 broken, pytest 221 passed with warnings as errors, Vitest 3 passed |
+| `just check` | pass: Ruff clean, mypy strict (49 files, no issues), import contracts 2 kept / 0 broken, pytest 227 passed with warnings as errors, Vitest 3 passed (run after each follow-up commit) |
 | `grep -rn "type: ignore" backend/src backend/tests` | no hits |
 | `grep -rniE "servo\|tilt\|enclosure\|printed\|fdm\|pwm\|gpio\|mcu\|screw\|insert\|board\|display\|button\|firmware\|stepper\|heat_set\|web_app\|i2c\|sensor\|pulley\|belt\|thread\|usb" backend/src/vibecreate/core/` | 2 hits. `core/jobs/__init__.py:1` (predates TASK-0002; names a build discipline). `core/model/units.py:173`, the `Length` docstring "also used for thread pitch and lead", which is the spec's wording for a dimension, not a product. Two docstring examples in `changes.py` that used `cmp_board`/`thread` were made generic. |
 
@@ -161,7 +161,7 @@ ADR candidates: decisions 2 and 3 (they extend the spec's change-impact section)
 | --- | --- | --- | --- | --- | --- | --- |
 | R1 enclosure | 42 (3 req, 3 fn, 14 cmp, 16 con, 2 prc, 3 ins, 1 tst) | 26 | 16: 8 fastened, 4 press_fit, 3 panel_mount, 1 snap_fit | 0 | 28 | 4 |
 | R2 data logger | 32 (3 req, 4 fn, 11 cmp, 4 net, 4 con, 2 prc, 3 ins, 1 tst) | 29 | 4: 1 electrical wire (SPI), 1 data http, 1 panel_mount, 1 snap_fit | 4: I2C bus (4 members), 5 V rail (2), 3.3 V rail (6), GND (7) | 27 | 4 |
-| R3 pan-tilt | 43 (4 req, 3 fn, 3 sub, 9 cmp, 13 con, 3 prc, 1 dec, 1 iss, 4 ins, 2 tst) | 51 | 13: 8 wire, 2 press_fit, 2 spline, 1 http | 0 | 22 | 4 |
+| R3 pan-tilt | 43 (4 req, 3 fn, 3 sub, 9 cmp, 13 con, 3 prc, 1 dec, 1 iss, 4 ins, 2 tst) | 51 | 13: 8 wire, 2 pocket_fit (press_fit before follow-up 2), 2 spline, 1 http | 0 | 22 | 4 |
 
 ### R2 outline
 - **Requirements**, each with a subject and evaluated (all met):
@@ -224,7 +224,34 @@ Each item: what was ambiguous or awkward → what I did → suggested change to 
 ## Tool and dependency versions
 No new dependencies. Unchanged: pint 0.26.2, Pydantic 2.14.4, mypy 2.4.1, Ruff 0.17.6, pytest 9.2.0.
 
+## Thinker follow-ups
+The thinker decided four open questions after reading this report. Each is one commit, and `just check` passed after each.
+
+1. **Per-port coupling** (friction #2), 5f41291.
+   - `NodeChange` gains `changed_ports` (port ID -> property names). `changed_properties` is their union: filled in when omitted, and a mismatch raises `ValueError`. `changes_between` fills `changed_ports`.
+   - From a changed node with `changed_ports`, the walk couples only across connections and nets on ports whose coupled properties changed. A node reached through coupling, or given without `changed_ports`, stays component-level.
+   - Test `test_r1_one_hole_thread_change_couples_only_through_that_hole`: changing hole 1's thread makes `cmp_screw_1` and `cmp_insert_1` changed. Screws 2 to 4 are only affected, and inserts 2 to 4 are not reached. The same test shows that without `changed_ports` all four screws couple.
+2. **Coupled property names stay a pack convention** (friction #3), 993cf9b.
+   - New warning `connection.coupled_property_missing` for a port on a coupled connection or net that lacks a coupled property. I used the same code for nets, as the decision says. It names the connection or net, the owner and the port.
+   - Fixtures now follow the convention. The R1 insert boss property is `outer_diameter` (was `hole_diameter`), so a boss change now crosses to its insert. The R3 servo pockets use a new boundary type `mechanical.pocket_fit` instead of `press_fit`, because body/pocket ports have `size`, not `outer_diameter`. R1 to R3 still validate with zero findings.
+   - Test: `test_coupled_links_warn_about_ports_without_the_coupled_property`.
+3. **`Finding.rule`** (friction #7), c11c112.
+   - `rule: str | None` (`"<pack>:<rule name>"`) is part of `Finding.key`. `pack.rule_failed` sets it; the helpers accept `rule=`.
+   - Test `test_a_second_crashing_validator_is_a_new_error`: one validator always crashes, and a second crashes only once `fn_mount` exists. Adding `fn_mount` is rejected with exactly that second failure as a new error, while the first stays pre-existing.
+4. **No-op updates** (friction #11), 50a279e.
+   - An UpdateNode equal to the current node, ignoring the stamps, is skipped: no stamp, and a `change.noop` info finding.
+   - If every operation is a no-op, `ApplyResult.version` is the input version itself (no new version), with `ok` true.
+   - Test `test_noop_updates_keep_artefacts_fresh`: an all-no-op change set returns the same version, and a mixed change set creates a new version but leaves the base's `updated_in` alone. In both cases the generated artefact stays fresh.
+
+Also:
+- ff5b5a8: the `Length` docstring and the spec say pitch and lead are entered as a Length per revolution (`8 mm`, not `8 mm/turn`). Test: `test_pitch_and_lead_are_lengths_per_revolution`.
+- 2161088: `docs/project-model.md` and `docs/glossary.md` updated as approved. That covers `affected_by(..., registry)`, `impact`, `changed_ports`, per-port coupling, changed Connection/Net nodes, the coupled-property convention and warning, finding identity with `rule`, no-op updates, requirement subjects and change-set order, and pitch/lead. The edge-table question (friction #14) and multiple subjects (#12) were not decided, so the spec is unchanged on those.
+
+Friction #2, #3, #7 and #11 are resolved, as are proposed spec changes for #4 and #6.
+
 ## Open issues and questions for the thinker
+Questions 1, 2, 4 and 6 below were decided (see Thinker follow-ups). Still open: 3, 5 and 7, plus friction #12 and #14.
+
 1. Per-port coupling instead of per-node (friction #2), before R4 or the electronics pack?
 2. `coupled_properties` per port type, or one shared property name (friction #3)?
 3. Should some dependency edges propagate "changed" rather than "affected" (friction #5), for example firmware to app?
