@@ -1,0 +1,11 @@
+{
+  "name": "Generic bed-slinger 220 x 220 x 250 mm",
+  "build_volume": {
+    "x": {"value": 220, "unit": "mm"},
+    "y": {"value": 220, "unit": "mm"},
+    "z": {"value": 250, "unit": "mm"}
+  },
+  "nozzle_diameter": {"value": 0.4, "unit": "mm"},
+  "layer_height": {"value": 0.2, "unit": "mm"},
+  "notes": "Example profile. Copy it, set your printer's numbers and give the file a new name."
+}
