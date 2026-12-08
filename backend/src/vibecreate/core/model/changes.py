@@ -18,7 +18,7 @@ from vibecreate.core.model.ids import require_prefix
 from vibecreate.core.model.nodes import Component, Net, Node, Port, Process, Source
 from vibecreate.core.model.project import ProjectVersion, validate
 from vibecreate.core.packs.registry import PackRegistry
-from vibecreate.core.validation.findings import Finding, error
+from vibecreate.core.validation.findings import Finding, error, info
 
 
 class AddNode(BaseModel):
@@ -96,7 +96,9 @@ class ApplyResult(BaseModel):
     """The outcome of applying a change set.
 
     ``findings`` are all findings on the resulting version (on the rejected candidate if
-    the change set was rejected). ``new_errors`` are the errors that were not already
+    the change set was rejected), after a ``change.noop`` info finding for each update
+    that changed nothing. If every operation was such a no-op, no new version is created
+    and ``version`` is the input version itself. ``new_errors`` are the errors that were not already
     present on the previous version, by identity ``(code, node_ids, port_ids)``; any new
     error rejects the change set, and then ``version`` is None. ``pre_existing_errors``
     were already present and do not block.
@@ -141,7 +143,10 @@ def apply_change_set(
     """Apply ``change_set`` to ``version`` and validate the result.
 
     Operations are applied in order, and ``created_in``/``updated_in`` are stamped (AddNode:
-    both are the new version; UpdateNode: ``created_in`` is kept from the old node). The
+    both are the new version; UpdateNode: ``created_in`` is kept from the old node). An
+    UpdateNode equal to the current node (ignoring the stamps) is skipped with a
+    ``change.noop`` info finding, so it marks nothing stale; if every operation is a
+    no-op, the input version is returned unchanged. The
     resulting version (``version.version + 1``) is validated in full and compared with the
     findings of ``version``: the change set is rejected only if it adds an error that was
     not already present. A failing operation (for example adding an existing ID) always
@@ -152,6 +157,7 @@ def apply_change_set(
     edges: dict[str, Edge] = {e.id: e for e in version.edges}
     removed: list[str] = []
     failures: list[Finding] = []
+    noops: list[Finding] = []
 
     for index, op in enumerate(change_set.operations, start=1):
         where = f"operation {index} ({op.op})"
@@ -172,6 +178,8 @@ def apply_change_set(
                         op.node.id,
                     )
                 )
+            elif _stamped(op.node, old.created_in, old.updated_in) == old:
+                noops.append(info("change.noop", f"{where}: {op.node.id} is unchanged", op.node.id))
             else:
                 nodes[op.node.id] = _stamped(op.node, old.created_in, number)
         elif isinstance(op, RemoveNode):
@@ -188,7 +196,14 @@ def apply_change_set(
             failures.append(error("change.edge_missing", f"{where}: no edge {op.edge_id}"))
 
     if failures:
-        return ApplyResult(version=None, findings=tuple(failures), new_errors=tuple(failures))
+        return ApplyResult(version=None, findings=(*noops, *failures), new_errors=tuple(failures))
+    if change_set.operations and len(noops) == len(change_set.operations):
+        current = validate(version, registry)
+        return ApplyResult(
+            version=version,
+            findings=(*noops, *current),
+            pre_existing_errors=tuple(f for f in current if f.severity == "error"),
+        )
 
     candidate = ProjectVersion(
         project_id=version.project_id,
@@ -198,7 +213,7 @@ def apply_change_set(
         parent_version=version.version,
         change_set_id=change_set.id,
     )
-    findings = _check_removals(version, candidate, removed) + validate(candidate, registry)
+    findings = noops + _check_removals(version, candidate, removed) + validate(candidate, registry)
     previous = {f.key for f in validate(version, registry) if f.severity == "error"}
     errors = [f for f in findings if f.severity == "error"]
     new_errors = tuple(f for f in errors if f.key not in previous)

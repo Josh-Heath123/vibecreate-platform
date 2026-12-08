@@ -531,3 +531,62 @@ def test_artefact_becomes_stale_when_an_input_is_updated(
     assert is_artefact_stale(updated, "art_base_3mf")
     assert not is_artefact_stale(updated, "art_unknown")
     assert "art_base_3mf" in affected_by(with_file, ["cmp_enclosure_base"], registry)
+
+
+def with_base_file(r2: ProjectVersion, registry: PackRegistry) -> ProjectVersion:
+    """R2 plus a print file generated from the enclosure base at the current version."""
+    artefact = Artefact(id="art_base", name="Base print file", path="b.3mf", media_type="model/3mf")
+    result = apply_change_set(
+        r2,
+        ChangeSet(
+            id="cs_generate",
+            author="pack",
+            summary="Generate",
+            operations=(
+                AddNode(node=artefact, reason="generated"),
+                AddEdge(
+                    edge=edge("generated_from", "art_base", "cmp_enclosure_base", r2.version),
+                    reason="provenance",
+                ),
+            ),
+        ),
+        registry,
+    )
+    assert result.version is not None
+    return result.version
+
+
+def test_noop_updates_keep_artefacts_fresh(r2: ProjectVersion, registry: PackRegistry) -> None:
+    version = with_base_file(r2, registry)
+    base = version.node("cmp_enclosure_base")
+    assert base is not None
+    # Same content, even with different stamps: a no-op.
+    same = UpdateNode(node=base.model_copy(update={"updated_in": 99}), reason="touch")
+
+    only_noop = apply_change_set(
+        version, ChangeSet(id="cs_touch", author="ai", summary="t", operations=(same,)), registry
+    )
+
+    assert only_noop.version is version  # no new version
+    assert [(f.severity, f.code, f.node_ids) for f in only_noop.findings] == [
+        ("info", "change.noop", ("cmp_enclosure_base",))
+    ]
+    assert not is_artefact_stale(version, "art_base")
+
+    mixed = apply_change_set(
+        version,
+        ChangeSet(
+            id="cs_mixed",
+            author="ai",
+            summary="m",
+            operations=(same, AddNode(node=Function(id="fn_new", name="n"), reason="new")),
+        ),
+        registry,
+    )
+
+    assert mixed.version is not None
+    assert mixed.version.version == version.version + 1
+    kept = mixed.version.node("cmp_enclosure_base")
+    assert kept is not None and kept.updated_in == base.updated_in
+    assert [f.code for f in mixed.findings] == ["change.noop"]
+    assert not is_artefact_stale(mixed.version, "art_base")
