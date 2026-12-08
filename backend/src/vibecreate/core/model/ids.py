@@ -17,6 +17,7 @@ PREFIXES: Final[dict[str, str]] = {
     "component": "cmp",
     "port": "prt",
     "connection": "con",
+    "net": "net",
     "constraint": "cst",
     "artefact": "art",
     "process": "prc",

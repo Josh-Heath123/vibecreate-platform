@@ -2,16 +2,37 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+import math
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from functools import partial
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from vibecreate.core.model.edges import EDGE_RULES, Edge
-from vibecreate.core.model.nodes import Component, Connection, Node, Parameter, Port, Process
-from vibecreate.core.model.units import Quantity, check_dimension
-from vibecreate.core.packs.registry import PackRegistry, PropertySpec
-from vibecreate.core.validation.findings import Finding, error, has_errors, warning
+from vibecreate.core.model.frozen import FrozenDict
+from vibecreate.core.model.nodes import (
+    Component,
+    Connection,
+    Net,
+    Node,
+    Parameter,
+    Port,
+    Process,
+    RangeTarget,
+    Requirement,
+    ValueTarget,
+)
+from vibecreate.core.model.units import Quantity, check_dimension, same_dimension
+from vibecreate.core.packs.registry import (
+    ConnectionContext,
+    NetContext,
+    NetMember,
+    PackRegistry,
+    PropertySpec,
+    ValidatorContext,
+)
+from vibecreate.core.validation.findings import Finding, error, has_errors, info, warning
 
 
 class ProjectVersion(BaseModel):
@@ -25,8 +46,8 @@ class ProjectVersion(BaseModel):
 
     project_id: str
     version: int = Field(default=0, ge=0)
-    nodes: list[Node] = []
-    edges: list[Edge] = []
+    nodes: tuple[Node, ...] = ()
+    edges: tuple[Edge, ...] = ()
     parent_version: int | None = None
     change_set_id: str | None = None
 
@@ -46,9 +67,17 @@ class ProjectVersion(BaseModel):
         """Iterate over the connection nodes."""
         return (n for n in self.nodes if isinstance(n, Connection))
 
+    def nets(self) -> Iterator[Net]:
+        """Iterate over the net nodes."""
+        return (n for n in self.nodes if isinstance(n, Net))
+
     def port_owners(self) -> dict[str, Component]:
         """Return the component that owns each port, keyed by port ID."""
         return {p.id: c for c in self.components() for p in c.ports}
+
+    def ports_by_id(self) -> dict[str, Port]:
+        """Return every port, keyed by port ID."""
+        return {p.id: p for c in self.components() for p in c.ports}
 
 
 def empty_version(project_id: str) -> ProjectVersion:
@@ -59,13 +88,18 @@ def empty_version(project_id: str) -> ProjectVersion:
 def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
     """Check a version for structural consistency and against the pack registry.
 
-    Checks: no duplicate IDs (nodes, edges and ports share one ID space); every edge
-    references existing nodes and is allowed between their types; every connection
-    references existing ports; component kinds, process kinds and port types are
-    registered and their parameters/properties match the registered specs; connected ports
-    share a domain; and every registered port compatibility rule passes. Compatibility
-    rules only see ports that passed their own checks, so a rule may rely on the port
-    type's registered spec (for example, that a property has the right dimension).
+    In order: duplicate IDs (nodes, edges and ports share one ID space); edges (ends
+    exist, allowed between their node types, ``input_version`` only and always on
+    ``generated_from``); component and process kinds, port types and their
+    parameters/properties against the registered specs; connections (ports exist,
+    registered connection type, domains, ``max_connections``, then compatibility rules);
+    nets (registered type, members exist and are allowed, a port in at most one net,
+    then the net validator); requirements; and finally model-level validators. A port on
+    a coupled connection or net that lacks a coupled property gets a
+    ``connection.coupled_property_missing`` warning.
+
+    Pack rules and validators only see ports that passed their own checks. A rule that
+    raises becomes a ``pack.rule_failed`` error, unless the registry is strict.
     """
     findings: list[Finding] = []
     findings += _check_duplicate_ids(version)
@@ -75,7 +109,7 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
     for node in version.nodes:
         if isinstance(node, Component):
             findings += _check_component(node, registry, invalid_ports)
-        elif isinstance(node, Process) and not registry.has_process_kind(node.kind):
+        elif isinstance(node, Process) and registry.process_kind(node.kind) is None:
             findings.append(
                 error(
                     "process.unregistered_kind",
@@ -84,7 +118,48 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
                 )
             )
     findings += _check_connections(version, registry, invalid_ports)
+    findings += _check_nets(version, registry, invalid_ports)
+    for node in version.nodes:
+        if isinstance(node, Requirement):
+            findings += _check_requirement(node, nodes)
+    context = ValidatorContext(
+        port_types=registry.port_types(),
+        port_owners=FrozenDict(version.port_owners()),
+        invalid_ports=frozenset(invalid_ports),
+    )
+    for validator in registry.validators:
+        findings += _run_pack_code(
+            registry,
+            validator.pack,
+            validator.name,
+            partial(validator.fn, version, context),
+        )
     return findings
+
+
+def _run_pack_code(
+    registry: PackRegistry,
+    pack: str,
+    name: str,
+    call: Callable[[], Iterable[Finding]],
+    node_ids: Iterable[str] = (),
+    port_ids: Iterable[str] = (),
+) -> list[Finding]:
+    """Run a pack rule or validator; turn an exception into ``pack.rule_failed``."""
+    try:
+        return list(call())
+    except Exception as exc:
+        if registry.strict:
+            raise
+        return [
+            error(
+                "pack.rule_failed",
+                f"pack {pack!r} rule {name!r} raised {type(exc).__name__}: {exc}",
+                *node_ids,
+                port_ids=port_ids,
+                rule=f"{pack}:{name}",
+            )
+        ]
 
 
 def _check_duplicate_ids(version: ProjectVersion) -> list[Finding]:
@@ -100,6 +175,23 @@ def _check_duplicate_ids(version: ProjectVersion) -> list[Finding]:
 def _check_edges(edges: Iterable[Edge], nodes: Mapping[str, Node]) -> list[Finding]:
     findings: list[Finding] = []
     for edge in edges:
+        if edge.type == "generated_from" and edge.input_version is None:
+            findings.append(
+                error(
+                    "edge.input_version_missing",
+                    f"generated_from edge {edge.id} needs an input_version",
+                    edge.id,
+                )
+            )
+        elif edge.type != "generated_from" and edge.input_version is not None:
+            findings.append(
+                error(
+                    "edge.input_version_not_allowed",
+                    f"only generated_from edges carry an input_version, not {edge.type} "
+                    f"edge {edge.id}",
+                    edge.id,
+                )
+            )
         missing = [end for end in (edge.source, edge.target) if end not in nodes]
         if missing:
             findings.append(
@@ -146,7 +238,7 @@ def _check_component(
         )
     else:
         findings += _check_values(
-            component.parameters, spec.parameters, "component", f"{component.id}", component.id
+            component.parameters, spec.parameters, "component", component.id, component.id
         )
     for port in component.ports:
         port_findings = _check_port(port, component, registry)
@@ -165,20 +257,10 @@ def _check_port(port: Port, owner: Component, registry: PackRegistry) -> list[Fi
                 "port.unregistered_type",
                 f"{where}: port type {port.port_type!r} is not registered",
                 owner.id,
+                port_ids=(port.id,),
             )
         ]
-    findings: list[Finding] = []
-    if port.domain != spec.domain:
-        findings.append(
-            error(
-                "port.domain_mismatch",
-                f"{where}: domain {port.domain!r} but port type {port.port_type!r} "
-                f"is {spec.domain!r}",
-                owner.id,
-            )
-        )
-    findings += _check_values(port.properties, spec.properties, "port", where, owner.id)
-    return findings
+    return _check_values(port.properties, spec.properties, "port", where, owner.id, port.id)
 
 
 def _check_values(
@@ -187,14 +269,21 @@ def _check_values(
     prefix: str,
     where: str,
     node_id: str,
+    port_id: str | None = None,
 ) -> list[Finding]:
     """Check parameters or port properties against registered specs."""
     findings: list[Finding] = []
+    port_ids = (port_id,) if port_id else ()
     for name, spec in specs.items():
         if name not in values:
             if spec.required:
                 findings.append(
-                    error(f"{prefix}.missing_value", f"{where}: {name!r} is required", node_id)
+                    error(
+                        f"{prefix}.missing_value",
+                        f"{where}: {name!r} is required",
+                        node_id,
+                        port_ids=port_ids,
+                    )
                 )
             continue
         value = values[name].value
@@ -204,6 +293,7 @@ def _check_values(
                     f"{prefix}.value_type",
                     f"{where}: {name!r} must be a {spec.kind}, got {value!r}",
                     node_id,
+                    port_ids=port_ids,
                 )
             )
         elif (
@@ -216,11 +306,17 @@ def _check_values(
                     f"{prefix}.value_dimension",
                     f"{where}: {name!r} must be a {spec.dimension}, got {value}",
                     node_id,
+                    port_ids=port_ids,
                 )
             )
-    for name in values.keys() - specs.keys():
+    for name in sorted(values.keys() - specs.keys()):
         findings.append(
-            warning(f"{prefix}.unknown_value", f"{where}: {name!r} is not in the spec", node_id)
+            warning(
+                f"{prefix}.unknown_value",
+                f"{where}: {name!r} is not in the spec",
+                node_id,
+                port_ids=port_ids,
+            )
         )
     return findings
 
@@ -240,14 +336,18 @@ def _check_connections(
 ) -> list[Finding]:
     findings: list[Finding] = []
     owners = version.port_owners()
+    ports = version.ports_by_id()
+    uses: defaultdict[str, list[str]] = defaultdict(list)
     for connection in version.connections():
-        missing = [p for p in (connection.port_a, connection.port_b) if p not in owners]
+        port_ids = (connection.port_a, connection.port_b)
+        missing = [p for p in port_ids if p not in owners]
         if missing:
             findings.append(
                 error(
                     "connection.unknown_port",
                     f"connection {connection.id} references missing port(s) {missing}",
                     connection.id,
+                    port_ids=missing,
                 )
             )
             continue
@@ -257,30 +357,327 @@ def _check_connections(
                     "connection.self_loop",
                     f"connection {connection.id} connects a port to itself",
                     connection.id,
+                    port_ids=port_ids,
                 )
             )
             continue
+        for port_id in port_ids:
+            uses[port_id].append(connection.id)
         owner_a, owner_b = owners[connection.port_a], owners[connection.port_b]
-        port_a, port_b = owner_a.port(connection.port_a), owner_b.port(connection.port_b)
-        assert port_a is not None and port_b is not None  # owners maps each port to its owner
+        port_a, port_b = ports[connection.port_a], ports[connection.port_b]
         ids = (connection.id, owner_a.id, owner_b.id)
-        if port_a.domain != port_b.domain:
+        type_spec = registry.connection_type(connection.connection_type)
+        if type_spec is None:
+            findings.append(
+                error(
+                    "connection.unregistered_type",
+                    f"connection {connection.id}: connection type "
+                    f"{connection.connection_type!r} is not registered",
+                    *ids,
+                    port_ids=port_ids,
+                )
+            )
+            continue
+        spec_a, spec_b = registry.port_type(port_a.port_type), registry.port_type(port_b.port_type)
+        if spec_a is None or spec_b is None:
+            continue  # already reported as port.unregistered_type
+        for port, owner in ((port_a, owner_a), (port_b, owner_b)):
+            findings += _missing_coupled_properties(
+                connection.id, type_spec.coupled_properties, port, owner
+            )
+        if spec_a.domain != spec_b.domain:
             findings.append(
                 error(
                     "connection.domain_mismatch",
-                    f"connection {connection.id} links a {port_a.domain} port to a "
-                    f"{port_b.domain} port",
+                    f"connection {connection.id} links a {spec_a.domain} port to a "
+                    f"{spec_b.domain} port",
                     *ids,
+                    port_ids=port_ids,
                 )
             )
             continue
-        if not {port_a.id, port_b.id} & invalid_ports:
-            for rule in registry.compatibility_rules:
-                findings += [_with_ids(f, ids) for f in rule(port_a, port_b)]
+        if spec_a.domain not in type_spec.domains:
+            findings.append(
+                error(
+                    "connection.domain_not_allowed",
+                    f"connection {connection.id}: a {connection.connection_type} connection "
+                    f"may not join {spec_a.domain} ports",
+                    *ids,
+                    port_ids=port_ids,
+                )
+            )
+            continue
+        if {port_a.id, port_b.id} & invalid_ports:
+            continue
+        for registered in registry.rules_for(port_a.port_type, port_b.port_type):
+            flip = port_a.port_type != registered.port_type_a
+            context = ConnectionContext(
+                version=version,
+                connection=connection,
+                connection_type=type_spec,
+                port_a=port_b if flip else port_a,
+                port_b=port_a if flip else port_b,
+                component_a=owner_b if flip else owner_a,
+                component_b=owner_a if flip else owner_b,
+                spec_a=spec_b if flip else spec_a,
+                spec_b=spec_a if flip else spec_b,
+            )
+            results = _run_pack_code(
+                registry,
+                registered.pack,
+                registered.name,
+                partial(registered.rule, context),
+                ids,
+                port_ids,
+            )
+            findings += [_tagged(f, ids, port_ids) for f in results]
+    findings += _check_max_connections(uses, owners, ports, registry)
     return findings
 
 
-def _with_ids(finding: Finding, ids: Iterable[str]) -> Finding:
-    """Add the connection and component IDs to a finding returned by a pack rule."""
-    extra = [i for i in ids if i not in finding.node_ids]
-    return finding.model_copy(update={"node_ids": [*extra, *finding.node_ids]})
+def _check_max_connections(
+    uses: Mapping[str, list[str]],
+    owners: Mapping[str, Component],
+    ports: Mapping[str, Port],
+    registry: PackRegistry,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for port_id, connection_ids in uses.items():
+        spec = registry.port_type(ports[port_id].port_type)
+        limit = spec.max_connections if spec else None
+        if limit is not None and len(connection_ids) > limit:
+            findings.append(
+                error(
+                    "port.max_connections",
+                    f"port {port_id} of {owners[port_id].id} is used by "
+                    f"{len(connection_ids)} connections; its type allows {limit}",
+                    owners[port_id].id,
+                    *connection_ids,
+                    port_ids=(port_id,),
+                )
+            )
+    return findings
+
+
+def _check_nets(
+    version: ProjectVersion, registry: PackRegistry, invalid_ports: set[str]
+) -> list[Finding]:
+    findings: list[Finding] = []
+    owners = version.port_owners()
+    ports = version.ports_by_id()
+    nets_of: defaultdict[str, list[str]] = defaultdict(list)
+    for net in version.nets():
+        type_spec = registry.net_type(net.net_type)
+        if type_spec is None:
+            findings.append(
+                error(
+                    "net.unregistered_type",
+                    f"net {net.id}: net type {net.net_type!r} is not registered",
+                    net.id,
+                )
+            )
+        valid = type_spec is not None
+        members: list[NetMember] = []
+        for port_id, count in Counter(net.members).items():
+            if count > 1:
+                findings.append(
+                    error(
+                        "net.duplicate_member",
+                        f"net {net.id} lists port {port_id} {count} times",
+                        net.id,
+                        port_ids=(port_id,),
+                    )
+                )
+                valid = False
+            if port_id not in owners:
+                findings.append(
+                    error(
+                        "net.unknown_port",
+                        f"net {net.id} references missing port {port_id}",
+                        net.id,
+                        port_ids=(port_id,),
+                    )
+                )
+                valid = False
+                continue
+            nets_of[port_id].append(net.id)
+            port, owner = ports[port_id], owners[port_id]
+            port_spec = registry.port_type(port.port_type)
+            if type_spec is not None and port.port_type not in type_spec.member_port_types:
+                findings.append(
+                    error(
+                        "net.member_type_not_allowed",
+                        f"net {net.id}: a {net.net_type} net may not include port {port_id} "
+                        f"of type {port.port_type}",
+                        net.id,
+                        owner.id,
+                        port_ids=(port_id,),
+                    )
+                )
+                valid = False
+            if port_spec is None or port_id in invalid_ports:
+                valid = False
+            else:
+                members.append(NetMember(port=port, component=owner, spec=port_spec))
+        if type_spec is not None:
+            for member in members:
+                findings += _missing_coupled_properties(
+                    net.id, type_spec.coupled_properties, member.port, member.component
+                )
+        if valid and type_spec is not None and type_spec.validator is not None:
+            context = NetContext(
+                version=version, net=net, net_type=type_spec, members=tuple(members)
+            )
+            results = _run_pack_code(
+                registry,
+                type_spec.pack,
+                f"{net.net_type} validator",
+                partial(type_spec.validator, context),
+                (net.id,),
+            )
+            findings += [_tagged(f, (net.id,), ()) for f in results]
+    for port_id, net_ids in nets_of.items():
+        unique = sorted(set(net_ids))
+        if len(unique) > 1:
+            findings.append(
+                error(
+                    "port.multiple_nets",
+                    f"port {port_id} of {owners[port_id].id} is in {len(unique)} nets {unique}",
+                    owners[port_id].id,
+                    *unique,
+                    port_ids=(port_id,),
+                )
+            )
+    return findings
+
+
+def _missing_coupled_properties(
+    link_id: str, coupled: Iterable[str], port: Port, owner: Component
+) -> list[Finding]:
+    """Warn when a port on a coupled connection or net lacks one of its coupled properties.
+
+    Coupled property names are a pack convention: both sides must use the same name, or a
+    change on this port can never cross the link.
+    """
+    return [
+        warning(
+            "connection.coupled_property_missing",
+            f"{link_id} is coupled on {name!r}, but port {port.id} of {owner.id} has no "
+            f"{name!r} property",
+            link_id,
+            owner.id,
+            port_ids=(port.id,),
+        )
+        for name in sorted(coupled)
+        if name not in port.properties
+    ]
+
+
+def _tagged(finding: Finding, node_ids: Iterable[str], port_ids: Iterable[str]) -> Finding:
+    """Add the IDs of the connection or net a pack rule ran on to its finding."""
+    extra_nodes = [i for i in node_ids if i not in finding.node_ids]
+    extra_ports = [i for i in port_ids if i not in finding.port_ids]
+    return finding.model_copy(
+        update={
+            "node_ids": (*extra_nodes, *finding.node_ids),
+            "port_ids": (*finding.port_ids, *extra_ports),
+        }
+    )
+
+
+def _check_requirement(requirement: Requirement, nodes: Mapping[str, Node]) -> list[Finding]:
+    """Check that a requirement's subject exists and, with a target, evaluate it."""
+    subject = requirement.subject
+    if subject is None:
+        return []
+    req_id = requirement.id
+    node = nodes.get(subject.node_id)
+    if node is None:
+        return [
+            error(
+                "requirement.subject_missing",
+                f"requirement {req_id}: subject node {subject.node_id} does not exist",
+                req_id,
+            )
+        ]
+    if subject.parameter is not None:
+        parameter = node.parameters.get(subject.parameter)
+    else:
+        port = node.port(subject.port_id or "") if isinstance(node, Component) else None
+        if port is None:
+            return [
+                error(
+                    "requirement.subject_missing",
+                    f"requirement {req_id}: {subject.node_id} has no port {subject.port_id}",
+                    req_id,
+                    node.id,
+                    port_ids=(subject.port_id or "",),
+                )
+            ]
+        parameter = port.properties.get(subject.property or "")
+    ids = (req_id, node.id)
+    port_ids = (subject.port_id,) if subject.port_id else ()
+    if parameter is None:
+        return [
+            info(
+                "requirement.unevaluable",
+                f"requirement {req_id}: {subject} has no value",
+                *ids,
+                port_ids=port_ids,
+            )
+        ]
+    if requirement.target is None:
+        return []
+    value = parameter.value
+    if isinstance(value, bool) or not isinstance(value, Quantity | int | float):
+        return [
+            error(
+                "requirement.not_a_quantity",
+                f"requirement {req_id}: {subject} is {value!r}, not a quantity",
+                *ids,
+                port_ids=port_ids,
+            )
+        ]
+    quantity = value if isinstance(value, Quantity) else Quantity(value=value, unit="")
+    target = requirement.target
+    bounds = [target.value] if isinstance(target, ValueTarget) else [target.min, target.max]
+    if not all(same_dimension(quantity, b) for b in bounds if b is not None):
+        return [
+            error(
+                "requirement.dimension_mismatch",
+                f"requirement {req_id}: {subject} is {quantity}, which cannot be compared "
+                f"with {target}",
+                *ids,
+                port_ids=port_ids,
+            )
+        ]
+    if _meets(quantity, target):
+        return []
+    return [
+        warning(
+            "requirement.unmet",
+            f"requirement {req_id}: {subject} is {quantity}, target {target}",
+            *ids,
+            port_ids=port_ids,
+        )
+    ]
+
+
+def _meets(quantity: Quantity, target: ValueTarget | RangeTarget) -> bool:
+    """Compare magnitudes through pint, in the target's units."""
+    if isinstance(target, RangeTarget):
+        low, high = target.min, target.max
+        return (low is None or _meets(quantity, ValueTarget(value=low, comparison="ge"))) and (
+            high is None or _meets(quantity, ValueTarget(value=high, comparison="le"))
+        )
+    goal = target.value.to_pint()
+    actual = quantity.to_pint().to(goal.units).magnitude
+    expected = goal.magnitude
+    equal = math.isclose(actual, expected, rel_tol=1e-9, abs_tol=1e-12)
+    return {
+        "lt": actual < expected and not equal,
+        "le": actual <= expected or equal,
+        "eq": equal,
+        "ge": actual >= expected or equal,
+        "gt": actual > expected and not equal,
+    }[target.comparison]

@@ -20,6 +20,7 @@ from vibecreate.core.model.nodes import (
     Requirement,
     Subsystem,
     Test,
+    ValueTarget,
 )
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.registry import PackRegistry
@@ -34,29 +35,25 @@ def _requirements_and_functions() -> ChangeSet:
             id="req_pan_range",
             name="Pan range",
             text="Pan through at least 180 degrees.",
-            target=q(180, "degree"),
-            comparison=">=",
+            target=ValueTarget(value=q(180, "degree"), comparison="ge"),
         ),
         Requirement(
             id="req_tilt_range",
             name="Tilt range",
             text="Tilt through at least 90 degrees.",
-            target=q(90, "degree"),
-            comparison=">=",
+            target=ValueTarget(value=q(90, "degree"), comparison="ge"),
         ),
         Requirement(
             id="req_payload",
             name="Payload",
             text="Carry a 150 g payload.",
-            target=q(150, "g"),
-            comparison=">=",
+            target=ValueTarget(value=q(150, "g"), comparison="ge"),
         ),
         Requirement(
             id="req_move_time",
             name="Move time",
             text="Complete a full-range move in at most 1 s.",
-            target=q(1, "s"),
-            comparison="<=",
+            target=ValueTarget(value=q(1, "s"), comparison="le"),
         ),
         Function(id="fn_pan", name="Pan", description="Rotate the payload about a vertical axis"),
         Function(
@@ -201,17 +198,23 @@ def _components() -> ChangeSet:
 
 def _connections() -> ChangeSet:
     nodes = [
-        connection("prt_base_pan_pocket", "prt_servo_pan_body", "press_fit"),
-        connection("prt_servo_pan_horn", "prt_pan_bracket_horn_mount", "spline"),
-        connection("prt_pan_bracket_tilt_pocket", "prt_servo_tilt_body", "press_fit"),
-        connection("prt_servo_tilt_horn", "prt_tilt_bracket_horn_mount", "spline"),
-        connection("prt_mcu_gpio_18", "prt_servo_pan_signal", "wire"),
-        connection("prt_mcu_gpio_19", "prt_servo_tilt_signal", "wire"),
-        *(connection("prt_supply_5v", f"prt_servo_{axis}_power", "wire") for axis in AXES),
-        *(connection("prt_supply_gnd", f"prt_servo_{axis}_gnd", "wire") for axis in AXES),
-        connection("prt_supply_5v", "prt_mcu_5v_in", "wire"),
-        connection("prt_supply_gnd", "prt_mcu_gnd", "wire"),
-        connection("prt_firmware_api", "prt_web_app_api", "http"),
+        connection("prt_base_pan_pocket", "prt_servo_pan_body", "mechanical.pocket_fit"),
+        connection("prt_servo_pan_horn", "prt_pan_bracket_horn_mount", "mechanical.spline"),
+        connection("prt_pan_bracket_tilt_pocket", "prt_servo_tilt_body", "mechanical.pocket_fit"),
+        connection("prt_servo_tilt_horn", "prt_tilt_bracket_horn_mount", "mechanical.spline"),
+        connection("prt_mcu_gpio_18", "prt_servo_pan_signal", "electrical.wire"),
+        connection("prt_mcu_gpio_19", "prt_servo_tilt_signal", "electrical.wire"),
+        *(
+            connection("prt_supply_5v", f"prt_servo_{axis}_power", "electrical.wire")
+            for axis in AXES
+        ),
+        *(
+            connection("prt_supply_gnd", f"prt_servo_{axis}_gnd", "electrical.wire")
+            for axis in AXES
+        ),
+        connection("prt_supply_5v", "prt_mcu_5v_in", "electrical.wire"),
+        connection("prt_supply_gnd", "prt_mcu_gnd", "electrical.wire"),
+        connection("prt_firmware_api", "prt_web_app_api", "data.http"),
     ]
     return ChangeSet(
         id="cs_r3_connections",
@@ -269,7 +272,7 @@ def _processes_decisions_and_guide() -> ChangeSet:
         Test(id="tst_tilt_sweep", name="Tilt sweep", text="Sweep the tilt axis end to end in 1 s."),
     ]
     edges = [
-        *(edge("depends_on", f"prc_print_{part}", f"cmp_{part}") for part in printed_parts),
+        *(edge("produces", f"prc_print_{part}", f"cmp_{part}") for part in printed_parts),
         *(edge("references", "dec_servos", f"cmp_servo_{axis}") for axis in AXES),
         *(edge("references", "iss_torque_margin", f"cmp_servo_{axis}") for axis in AXES),
         edge("references", "iss_torque_margin", "req_payload"),

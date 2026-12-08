@@ -6,7 +6,7 @@ Built from an empty project through change sets only.
 from __future__ import annotations
 
 from fixtures.builders import add_edges, add_nodes, apply_all, connection, edge, params, port, q
-from vibecreate.core.model.changes import ChangeSet
+from vibecreate.core.model.changes import ChangeSet, UpdateNode
 from vibecreate.core.model.edges import Edge
 from vibecreate.core.model.nodes import (
     Component,
@@ -16,7 +16,9 @@ from vibecreate.core.model.nodes import (
     Node,
     Process,
     Requirement,
+    Subject,
     Test,
+    ValueTarget,
 )
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.registry import PackRegistry
@@ -26,29 +28,30 @@ CORNERS = range(1, 5)
 BUTTONS = range(1, 3)
 
 
+REQ_WALL = Requirement(
+    id="req_wall",
+    name="Wall thickness",
+    text="Printed walls are at least 2 mm thick.",
+    target=ValueTarget(value=q(2, "mm"), comparison="ge"),
+)
+REQ_BUILD_VOLUME = Requirement(
+    id="req_build_volume",
+    name="Fits printer build volume",
+    text="Each printed part fits a 220 mm cube build volume.",
+    target=ValueTarget(value=q(220, "mm"), comparison="le"),
+)
+
+
 def _requirements_and_functions() -> ChangeSet:
     nodes: list[Node] = [
         Requirement(
             id="req_clearance",
             name="Internal clearance",
             text="At least 2 mm clearance between the board and the enclosure walls.",
-            target=q(2, "mm"),
-            comparison=">=",
+            target=ValueTarget(value=q(2, "mm"), comparison="ge"),
         ),
-        Requirement(
-            id="req_wall",
-            name="Wall thickness",
-            text="Printed walls are at least 2 mm thick.",
-            target=q(2, "mm"),
-            comparison=">=",
-        ),
-        Requirement(
-            id="req_build_volume",
-            name="Fits printer build volume",
-            text="Each printed part fits a 220 mm cube build volume.",
-            target=q(220, "mm"),
-            comparison="<=",
-        ),
+        REQ_WALL,
+        REQ_BUILD_VOLUME,
         Function(id="fn_hold_board", name="Hold board"),
         Function(id="fn_expose_display", name="Expose display"),
         Function(id="fn_expose_buttons", name="Expose buttons"),
@@ -61,6 +64,14 @@ def _requirements_and_functions() -> ChangeSet:
     )
 
 
+def _with_subject(requirement: Requirement, subject: Subject) -> UpdateNode:
+    """Point a requirement at the value it is about, once that value's node exists."""
+    return UpdateNode(
+        node=requirement.model_copy(update={"subject": subject}),
+        reason="the part now exists to evaluate it against",
+    )
+
+
 def _components() -> ChangeSet:
     nodes: list[Node] = [
         Component(
@@ -68,7 +79,12 @@ def _components() -> ChangeSet:
             name="Board",
             kind="purchased_part.board",
             ports=[
-                port(f"prt_board_hole_{i}", "mechanical.clearance_hole", hole_diameter=q(3.2, "mm"))
+                port(
+                    f"prt_board_hole_{i}",
+                    "mechanical.clearance_hole",
+                    hole_diameter=q(3.2, "mm"),
+                    thread="M3",
+                )
                 for i in CORNERS
             ],
         ),
@@ -105,10 +121,10 @@ def _components() -> ChangeSet:
             id="cmp_base",
             name="Printed base",
             kind="printed_part",
-            parameters=params(material="PLA", wall_thickness=q(2.4, "mm")),
+            parameters=params(material="PLA", wall_thickness=q(2.4, "mm"), max_extent=q(110, "mm")),
             ports=[
                 *(
-                    port(f"prt_base_boss_{i}", "mechanical.insert_boss", hole_diameter=q(4, "mm"))
+                    port(f"prt_base_boss_{i}", "mechanical.insert_boss", outer_diameter=q(4, "mm"))
                     for i in CORNERS
                 ),
                 port("prt_base_rim", "mechanical.lid_joint"),
@@ -144,13 +160,7 @@ def _components() -> ChangeSet:
                 name=f"M3 x 8 screw {i}",
                 kind="purchased_part.screw",
                 parameters=params(length=q(8, "mm")),
-                ports=[
-                    port(
-                        f"prt_screw_{i}_thread",
-                        "mechanical.threaded_male",
-                        thread_diameter=q(3, "mm"),
-                    )
-                ],
+                ports=[port(f"prt_screw_{i}_thread", "mechanical.threaded_male", thread="M3")],
             )
             for i in CORNERS
         ),
@@ -160,11 +170,7 @@ def _components() -> ChangeSet:
                 name=f"M3 heat-set insert {i}",
                 kind="purchased_part.heat_set_insert",
                 ports=[
-                    port(
-                        f"prt_insert_{i}_thread",
-                        "mechanical.threaded_female",
-                        thread_diameter=q(3, "mm"),
-                    ),
+                    port(f"prt_insert_{i}_thread", "mechanical.threaded_female", thread="M3"),
                     port(
                         f"prt_insert_{i}_body",
                         "mechanical.insert_body",
@@ -190,7 +196,11 @@ def _components() -> ChangeSet:
         author="ai",
         summary="Purchased and printed components",
         operations=add_nodes(nodes, "chosen to realise the functions")
-        + add_edges(edges, "link components to what they realise and satisfy"),
+        + add_edges(edges, "link components to what they realise and satisfy")
+        + [
+            _with_subject(REQ_WALL, Subject(node_id="cmp_base", parameter="wall_thickness")),
+            _with_subject(REQ_BUILD_VOLUME, Subject(node_id="cmp_base", parameter="max_extent")),
+        ],
     )
 
 
@@ -198,16 +208,16 @@ def _connections() -> ChangeSet:
     nodes: list[Connection] = []
     for i in CORNERS:
         nodes += [
-            connection(f"prt_board_hole_{i}", f"prt_screw_{i}_thread", "fastened"),
-            connection(f"prt_screw_{i}_thread", f"prt_insert_{i}_thread", "threaded"),
-            connection(f"prt_insert_{i}_body", f"prt_base_boss_{i}", "heat_set"),
+            connection(f"prt_board_hole_{i}", f"prt_screw_{i}_thread", "mechanical.fastened"),
+            connection(f"prt_screw_{i}_thread", f"prt_insert_{i}_thread", "mechanical.fastened"),
+            connection(f"prt_insert_{i}_body", f"prt_base_boss_{i}", "mechanical.press_fit"),
         ]
-    nodes.append(connection("prt_display_bezel", "prt_lid_window", "panel_mount"))
+    nodes.append(connection("prt_display_bezel", "prt_lid_window", "mechanical.panel_mount"))
     nodes += [
-        connection(f"prt_button_{j}_cap", f"prt_lid_button_hole_{j}", "panel_mount")
+        connection(f"prt_button_{j}_cap", f"prt_lid_button_hole_{j}", "mechanical.panel_mount")
         for j in BUTTONS
     ]
-    nodes.append(connection("prt_lid_rim", "prt_base_rim", "snap_fit"))
+    nodes.append(connection("prt_lid_rim", "prt_base_rim", "mechanical.snap_fit"))
     return ChangeSet(
         id="cs_r1_connections",
         author="ai",
@@ -247,8 +257,8 @@ def _processes_and_guide() -> ChangeSet:
         ),
     ]
     edges: list[Edge] = [
-        edge("depends_on", "prc_print_base", "cmp_base"),
-        edge("depends_on", "prc_print_lid", "cmp_lid"),
+        edge("produces", "prc_print_base", "cmp_base"),
+        edge("produces", "prc_print_lid", "cmp_lid"),
         edge("references", "ins_r1_print", "prc_print_base"),
         edge("references", "ins_r1_print", "prc_print_lid"),
         edge("references", "ins_r1_inserts", "cmp_base"),
