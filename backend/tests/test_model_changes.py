@@ -785,13 +785,11 @@ def test_a_crashing_net_validator_becomes_a_finding(r2: ProjectVersion) -> None:
 
     lenient = PackRegistry()
     fixture_pack.register(lenient)
-    bus = Net(id="net_dbg", name="debug", net_type="debug_bus", members=("prt_mcu_i2c",) * 2)
-    lenient.for_pack("buggy").net_type("debug_bus", ["electrical.i2c_controller"])
-    lenient.for_pack("buggy2").net_type("debug_bus_2", ["data.http_server"], validator=broken_net)
+    lenient.for_pack("buggy").net_type("api_bus", ["data.http_server"], validator=broken_net)
     api_bus = Net(
         id="net_api",
         name="api",
-        net_type="debug_bus_2",
+        net_type="api_bus",
         members=("prt_firmware_api", "prt_firmware_api_2"),
     )
     firmware = component(r2, "cmp_firmware")
@@ -806,9 +804,8 @@ def test_a_crashing_net_validator_becomes_a_finding(r2: ProjectVersion) -> None:
 
     findings = validate(version, lenient)
 
-    assert bus.members == ("prt_mcu_i2c", "prt_mcu_i2c")
     assert [(f.code, f.node_ids) for f in findings] == [("pack.rule_failed", ("net_api",))]
-    assert "pack 'buggy2' rule 'debug_bus_2 validator' raised RuntimeError" in findings[0].message
+    assert findings[0].message == "pack 'buggy' rule 'api_bus validator' raised RuntimeError: boom"
 
 
 # --- parse_change_set ------------------------------------------------------------------
