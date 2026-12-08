@@ -2,7 +2,9 @@ from collections.abc import Callable
 
 import pytest
 
+from vibecreate.core.jobs.runner import JobSpec
 from vibecreate.core.model.project import ProjectVersion
+from vibecreate.core.packs.generators import GeneratorInputs, GeneratorSpec
 from vibecreate.core.packs.registry import (
     ConnectionContext,
     NetContext,
@@ -26,6 +28,13 @@ def no_model_findings(version: ProjectVersion, ctx: ValidatorContext) -> list[Fi
     return []
 
 
+NO_FILES: GeneratorSpec[None] = GeneratorSpec(
+    read=lambda version, target: GeneratorInputs(values=None, read=frozenset({target})),
+    job=lambda inputs: JobSpec(image="none", command=("true",)),
+    artefacts=lambda inputs, result: [],
+)
+
+
 def test_registry_ships_empty() -> None:
     registry = PackRegistry()
 
@@ -36,6 +45,7 @@ def test_registry_ships_empty() -> None:
     assert registry.net_type("anything") is None
     assert registry.rules_for("a", "b") == ()
     assert registry.validators == ()
+    assert registry.generator("anything") is None
     assert registry.port_types() == {}
     assert not registry.strict
 
@@ -85,6 +95,7 @@ def test_registrations_are_stamped_with_the_pack_and_can_be_looked_up() -> None:
         lambda r: r.for_pack("b").net_type("bus", ["data.link"]),
         lambda r: r.for_pack("b").compatibility_rule("data.y", "data.x", no_findings),
         lambda r: r.for_pack("b").validator("check", no_model_findings),
+        lambda r: r.for_pack("b").generator("make_files", NO_FILES),
     ],
 )
 def test_registering_a_name_twice_is_an_error(register: Callable[[PackRegistry], None]) -> None:
@@ -97,6 +108,7 @@ def test_registering_a_name_twice_is_an_error(register: Callable[[PackRegistry],
     pack.net_type("bus", ["data.link"])
     pack.compatibility_rule("data.x", "data.y", no_findings)
     pack.validator("check", no_model_findings)
+    pack.generator("make_files", NO_FILES)
 
     with pytest.raises(RegistryError, match="already registered"):
         register(registry)

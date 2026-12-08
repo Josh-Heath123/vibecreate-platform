@@ -1,4 +1,5 @@
-# Mirrors `just check` (lint, typecheck, boundaries, test) plus a front-end build.
+# Mirrors `just check` (lint, typecheck, boundaries, test) plus a front-end build, and
+# `just test-docker` (the sandbox and CAD tests) against the CAD image.
 name: CI
 
 on:
@@ -45,8 +46,41 @@ jobs:
       - name: Import boundaries
         run: uv run lint-imports
 
-      - name: pytest
+      - name: pytest (Docker tests excluded; they run in the CAD job)
         run: uv run pytest
+
+  cad:
+    name: CAD sandbox
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the CAD image (layer cache in GitHub Actions)
+        uses: docker/build-push-action@v7
+        with:
+          context: infra/images/cad
+          tags: vibecreate-cad:latest
+          load: true
+          cache-from: type=gha,scope=cad-image
+          cache-to: type=gha,scope=cad-image,mode=max
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v10.4.2 # no floating major tag is published
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Sync dependencies
+        working-directory: backend
+        run: uv sync --locked
+
+      - name: pytest (Docker tests)
+        working-directory: backend
+        run: uv run pytest -m docker
 
   frontend:
     name: Front end
