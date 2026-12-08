@@ -1,16 +1,16 @@
 # TASK-0004 report: CAD pipeline spike (sandboxed build123d, first real packs)
 
-Branch: task/0004-cad-spike    Commits: df05232 46774d9 41bf35b 3f22549 36d2ed9 a764ec7 2716317 (+ this report)    Date: 2026-12-08
+Branch: task/0004-cad-spike    Commits: df05232 46774d9 41bf35b 3f22549 36d2ed9 a764ec7 2716317 0bb7979; thinker follow-ups 22f9171 a4f31f0 a3c9457 (+ this update)    Date: 2026-12-08
 
 ## Summary
 R1 now goes from the project model to printable files:
 - The new `mechanical` pack reads R1 through change-set-built model data and runs a build123d enclosure script as an untrusted job.
 - The job runs in a Docker sandbox: no network, non-root user, read-only root filesystem, resource limits.
-- The STEP and STL outputs go into a content-addressed store and come back as Artefact nodes in one change set, with `generated_from` provenance.
+- The STEP and STL outputs go into a content-addressed store and come back as Artefact nodes in one change set. Each artefact `represents` its part and is `generated_from` the nodes that part was made from.
 - The new `fdm` pack checks them against a JSON printer profile.
 - Changing R1's wall thickness makes the artefacts stale, and regenerating gives new hashes and fresh artefacts.
 
-`just check` passes (301 tests) and the 15 Docker tests pass locally. All acceptance criteria are met except one I could not verify: the CI CAD job has not run yet, because the branch has not been pushed.
+`just check` passes (306 tests) and the 16 Docker tests pass locally. All acceptance criteria are met except one I could not verify: the CI CAD job has not run yet, because the branch has not been pushed.
 
 ## Files changed
 - **`core/jobs/`** (production code):
@@ -58,9 +58,7 @@ R1 now goes from the project model to printable files:
 ## Decisions made
 1. **`artefacts(inputs, result)` instead of `artefacts(result)`.** The job's output alone does not say which model node a file belongs to. Without the inputs, the sandboxed job would have to echo node IDs back, so untrusted output would choose provenance. `run_generator` also checks that every draft's node was read. See Deviations.
 2. **Where things live.** Generator types are in `core/packs/generators.py` and `run_generator` is in `core/packs/generate.py`. Putting them anywhere that `core/model/changes.py` imports would create an import cycle.
-3. **Generated artefacts carry three core parameters:** `sha256`, `file` and `for_node` (the node the file belongs to). `Artefact.path` is the store key.
-   - The fdm validator uses `for_node` to find the print process, not "any `generated_from` target". Every enclosure artefact is generated from both base and lid, so the latter would check the base STL against the lid's printer too.
-   - No core entity type changed. See friction 2.
+3. **Generated artefacts carry two core parameters,** `sha256` and `file`. `Artefact.path` is the store key. *Superseded by the thinker follow-ups:* the part a file belongs to was first a `for_node` parameter; it is now a `represents` edge (Artefact → Component), and the fdm validator follows that edge to find the print process.
 4. **Enclosure target = the printed base.** `enclosure_inputs` walks from the base:
    - boss → press fit → insert → fastened → screw → fastened → board hole;
    - base lid joint → snap fit → lid.
@@ -89,7 +87,7 @@ R1 now goes from the project model to printable files:
    - inner height = standoff + board thickness + component height + clearance;
    - the lid lip is 3 mm high, min(wall, 1.6 mm) wide, with a 0.3 mm gap.
 
-   The lid is modelled in assembled orientation, so it must be flipped for printing.
+   Both parts are modelled in assembled orientation. STEP files are written that way; STL files are written in print orientation, with the lid turned over (thinker follow-up 3).
 8. **Moved to `mechanical`:**
    - Component kinds: `board`, `printed_part`, `fastener` and `insert`.
    - Port types: clearance hole, threaded male and female, insert body and boss, panel mount and cutout, lid joint.
@@ -116,8 +114,8 @@ ADR candidates: decision 1 (the generator interface), decision 3 (how an artefac
 ## Commands run and results
 | Command | Result |
 | --- | --- |
-| `just check` | pass: Ruff clean, mypy strict (69 files), import contracts 3 kept / 0 broken, pytest 301 passed and 15 deselected (warnings as errors), Vitest 3 passed |
-| `just test-docker` | pass: 15 passed in 24 s (11 sandbox tests, 4 of them the write-outside-`/out` variants; 4 real CAD) |
+| `just check` | pass: Ruff clean, mypy strict, import contracts 3 kept / 0 broken, pytest 306 passed and 16 deselected (warnings as errors), Vitest 3 passed |
+| `just test-docker` | pass: 16 passed in 27 s (11 sandbox tests, 4 of them the write-outside-`/out` variants; 5 real CAD) |
 | `just cad-r1` | Findings: none; four files, both STL watertight (output below) |
 | `just cad-r1 generic_small_180` | Findings: none (R1 fits 180 mm) |
 | `grep -rn "type: ignore" backend/` | no hits |
@@ -126,15 +124,15 @@ ADR candidates: decision 1 (the generator interface), decision 3 (how an artefac
 ```
 $ just cad-r1
 Printer profile: generic_bedslinger_220 (Generic bed-slinger 220 x 220 x 250 mm)
-Generation took 2.5 s
+Generation took 3.0 s
 Findings: none
-base.step  /home/flosh/code/vibecreate/var/artefacts/3bd4baf7...2954.step
+base.step  /home/flosh/code/vibecreate/var/artefacts/7abfb813...029.step
            78.8 mm x 58.8 mm x 23 mm
 base.stl   /home/flosh/code/vibecreate/var/artefacts/f5c10842...0c1d.stl
            78.8 mm x 58.8 mm x 23 mm, watertight: True
-lid.step   /home/flosh/code/vibecreate/var/artefacts/dd773ac7...077d.step
+lid.step   /home/flosh/code/vibecreate/var/artefacts/00c3699d...eed.step
            78.8 mm x 58.8 mm x 5.4 mm
-lid.stl    /home/flosh/code/vibecreate/var/artefacts/fdbe533b...8e1c.stl
+lid.stl    /home/flosh/code/vibecreate/var/artefacts/5d69c792...c84.stl
            78.8 mm x 58.8 mm x 5.4 mm, watertight: True
 ```
 
@@ -178,8 +176,8 @@ I checked the geometry by loading the STEP files with build123d in the image:
 - The base has 8 cylindrical faces with radii 2.0 and 4.7 mm.
 - The lid's top face has 3 inner loops.
 
-- **Base:** an open box, 78.8 × 58.8 × 23.0 mm outside, with 2.4 mm walls and floor and a 74 × 54 mm cavity. It has four Ø9.4 mm bosses, 5 mm tall, at the board's hole positions (3.5 mm in from each corner), each with a Ø4 mm blind hole for an M3 heat-set insert (Ø4.6 mm). The board sits on the bosses, with 2 mm clearance to the walls. Volume about 25,400 mm³, about 1,000 triangles. It prints as is, floor down.
-- **Lid:** a 78.8 × 58.8 × 2.4 mm plate with a 3 mm locating lip (1.6 mm wide, 0.3 mm gap per side) that drops inside the base walls. It has a 31 × 16 mm display window centred at (35, 32) mm in the board frame, and two 6.5 mm square button holes at (15, 12) and (55, 12). It is modelled in assembled orientation (lip down): **flip it in the slicer** so the plate is on the bed. Total height 5.4 mm, volume about 10,900 mm³.
+- **Base:** an open box, 78.8 × 58.8 × 23.0 mm outside, with 2.4 mm walls and floor and a 74 × 54 mm cavity. It has four Ø9.4 mm bosses, 5 mm tall, at the board's hole positions (3.5 mm in from each corner), each with a Ø4 mm blind hole for an M3 heat-set insert (Ø4.6 mm). The board sits on the bosses, with 2 mm clearance to the walls. Volume about 25,400 mm³, about 1,000 triangles. Its STL and STEP are both floor down.
+- **Lid:** a 78.8 × 58.8 × 2.4 mm plate with a 3 mm locating lip (1.6 mm wide, 0.3 mm gap per side) that drops inside the base walls. It has a 31 × 16 mm display window centred at (35, 32) mm in the board frame, and two 6.5 mm square button holes at (15, 12) and (55, 12). Its STEP is in assembled orientation (lip down); its STL is in print orientation, turned 180° about x so the plate is on the bed and the lip points up. Total height 5.4 mm, volume about 10,900 mm³.
 - No fillets, chamfers, USB opening or screw access. "Snap fit" is a friction lip only.
 
 ### 2. Friction log
@@ -188,6 +186,7 @@ I checked the geometry by loading the STEP files with build123d in the image:
    - I recorded `for_node` as a parameter.
    - The same coarseness means over-staleness: changing a lid cutout makes the base STL stale too, because both come from one read.
    - Options: an edge or field for the owning node (a core entity change, so an ADR), or a read set per draft.
+   - **Resolved by thinker follow-ups 1 and 2.**
 3. **Requirements cannot be read as generator inputs by meaning.** "Clearance ≥ 2 mm" and "wall ≥ 2 mm" look the same without a subject. → Values are read from parameters, and the requirement points at the parameter. → The convention "generators read parameters, requirements check them" is worth writing down.
 4. **No coordinate frames in the model.** Positions are `x`/`y` Length properties in an implicit board frame. It works for one board in one box. R3 and R4 (brackets and moving parts) will need placements: a frame per component and transforms on connections.
 5. **No UpdateEdge.** A changed `input_version` needs RemoveEdge + AddEdge with the same ID. It works, because operations apply in order, but it makes regeneration diffs noisier. `describe` shows a remove and an add.
@@ -205,11 +204,34 @@ No. Observations:
 - **Image size (1.64 GB) is the cost.** It is mostly OCP plus unrequested dependencies of build123d (`ipython`, `scipy`, `ezdxf`, `svgpathtools` and others). A slimmer image needs a constraints file or a multi-stage build; it does not need another kernel.
 - Watch item: `build123d` is pre-1.0 and its API moved between minor versions (the `align` tuples, the export functions). Pin exact versions, as done here.
 
+## Thinker follow-ups
+Decisions on this report, applied on the same branch, one commit each, with `just check` passing after each:
+
+1. **`represents` edge replaces `for_node`** (22f9171). New edge type `represents`, Artefact → Component, not dependency-carrying, in `EDGE_RULES` and the edge table in `docs/project-model.md`.
+   - `run_generator` adds one `represents` edge per artefact, to the draft's `node_id`. A draft whose node is not a component is `generator.bad_draft`.
+   - The `for_node` parameter is gone. The fdm validator follows `represents` to find the print process.
+   - Tests: `test_model_edges.py` (rule table, allowed node types), `test_generators.py` (the edge is added; a non-component draft is rejected), plus the existing fdm and mechanical tests, which now find artefacts through the edge.
+2. **Per-artefact inputs** (a4f31f0). `ArtefactDraft.inputs` is a subset of the read set: the nodes that file was made from. `None` means everything read, so the toy generators need no change.
+   - `run_generator` links each artefact's `generated_from` edges to its own subset. It rejects ids outside the read set and an empty subset (`generator.bad_draft`).
+   - The enclosure generator declares them per part:
+     - base: the base, the board and the hole chains (inserts, screws and their connections);
+     - lid: the lid, its snap fit, the base (its wall and clearance set the lid's outer size) and the board (its size).
+   - Tests: `test_mechanical.py::test_changing_only_the_lid_leaves_the_base_files_fresh` (lid wall 2.4 → 3 mm: exactly `lid.step` and `lid.stl` are stale), `test_reads_r1` (both per-part sets), `test_generators.py::test_each_artefact_is_generated_from_its_own_inputs` and two new bad-draft cases.
+   - A change to the base still makes the lid stale, because the lid's size depends on the base's wall and clearance. Provenance is per node, not per parameter.
+3. **STL in print orientation, STEP in assembly orientation** (a3c9457). The CAD script turns each part into print orientation for the STL only: the base as is, the lid 180° about x and moved onto z = 0.
+   - The manifest records `orientation` (`{"step": "assembly", "stl": "print"}`) and `print_rotation_deg` per part. Each artefact carries an `orientation` value, added to the artefact value convention in `pack-interface.md`.
+   - A 180° turn leaves the bounding box sizes unchanged, so the recorded sizes hold for both files.
+   - Tests: `test_cad_docker.py::test_stl_files_are_in_print_orientation` (real CAD). It sums the area of the triangles lying on the lowest z in each binary STL: 87% of the footprint for the lid in print orientation. The same check on the lid assembled gives 9%, standing on its lip. The test requires more than 80%. `test_mechanical.py` checks the `orientation` values.
+4. **This section**, and the eight open questions in the PR body.
+
+Open questions after the follow-ups: question 2 is answered (follow-ups 1 and 2). Questions 1 and 3 to 8 stay open.
+
 ## Deviations from the task
 - **`GeneratorSpec.artefacts` takes `(inputs, result)`, not `(result)`** (Decision 1, friction 1).
 - **`enclosure_inputs` reads clearance from the base's `clearance` parameter** (the requirement points at it), not from the requirement itself (Decision 6). The task allows either.
 - **`just boundaries` already had both required contracts** (TASK-0001); I added a third rather than duplicating them.
 - **The CI CAD job is unverified** until the branch is pushed.
+- **Thinker follow-ups** (above) change the artefact model: a new `represents` edge type, approved by the thinker.
 - **Not delivered here:** a rendered image of the parts. Report section 1 is a description; Malcolm to add slicer screenshots.
 
 ## Tool and dependency versions
@@ -224,7 +246,7 @@ No. Observations:
 
 ## Open issues and questions for the thinker
 1. Accept `artefacts(inputs, result)` as the generator interface (ADR)?
-2. How should an artefact name the part it is a model of: the `for_node` parameter (now), a new edge type, or a field on Artefact? And should provenance be per file, to avoid the over-staleness in friction 2?
+2. How should an artefact name the part it is a model of: the `for_node` parameter (now), a new edge type, or a field on Artefact? And should provenance be per file, to avoid the over-staleness in friction 2? **Answered:** a `represents` edge and per-artefact inputs (Thinker follow-ups 1 and 2).
 3. Coordinate frames and placements (friction 4): design before R3/R4 CAD?
 4. Parameter specs for process kinds (friction 6)?
 5. Where do pack user settings (printer profiles) live long term: app settings, per user, or per project (friction 7)?
