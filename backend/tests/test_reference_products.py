@@ -91,7 +91,7 @@ def test_r2_content(r2: ProjectVersion, registry: PackRegistry) -> None:
         "test": 1,
     }
     assert nets == {
-        "net_i2c": ("electrical.i2c_bus", 4),
+        "net_i2c": ("electrical.i2c_bus", 5),
         "net_5v": ("electrical.power_rail", 2),
         "net_3v3": ("electrical.power_rail", 6),
         "net_gnd": ("electrical.ground_net", 7),

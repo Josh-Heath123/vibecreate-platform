@@ -1,7 +1,8 @@
 """R2: a USB-powered temperature and humidity data logger with a web dashboard.
 
 Built from an empty project through change sets only. The sensor, RTC and display share
-one I2C bus (a Net; addresses are port properties); the SD card is on SPI. A USB 5 V
+one I2C bus (a Net on GPIO 21 and 22; addresses are port properties); the SD card is
+on SPI. A USB 5 V
 supply feeds a 3.3 V regulator, and both rails are Nets, as is ground.
 """
 
@@ -34,9 +35,11 @@ from vibecreate.core.model.nodes import (
 )
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.registry import PackRegistry
+from vibecreate.packs.electronics import DEFAULT_BOARD, load_boards, mcu_board
 
 PROJECT_ID = "r2_data_logger"
 I2C_DEVICES = ("sensor", "rtc", "display")
+I2C_PINS = {"sda": "prt_mcu_gpio_21", "scl": "prt_mcu_gpio_22"}
 RAIL_3V3_LOADS = ("mcu", "sensor", "rtc", "display", "sd_card")
 GROUNDED = ("usb_supply", "regulator", *RAIL_3V3_LOADS)
 
@@ -101,18 +104,17 @@ def _ground(name: str) -> Port:
     return port(f"prt_{name}_gnd", "electrical.ground")
 
 
-def _i2c(name: str, address: int) -> Port:
-    return port(f"prt_{name}_i2c", "electrical.i2c_target", address=address)
+def _i2c(name: str, address: int, **device: str) -> Port:
+    return port(f"prt_{name}_i2c", "electrical.i2c_target", address=address, **device)
 
 
 def _electronics() -> list[Node]:
     return [
-        Component(
-            id="cmp_mcu",
-            name="MCU board",
-            kind="mcu_board",
-            ports=(
-                port("prt_mcu_i2c", "electrical.i2c_controller"),
+        mcu_board(
+            "cmp_mcu",
+            "MCU board",
+            load_boards()[DEFAULT_BOARD],
+            extra_ports=(
                 port("prt_mcu_spi", "electrical.spi_controller"),
                 _supply_input("mcu", 3.0, 3.6, 80),
                 _ground("mcu"),
@@ -122,7 +124,11 @@ def _electronics() -> list[Node]:
             id="cmp_sensor",
             name="Temperature and humidity sensor",
             kind="purchased_part.sensor",
-            ports=(_i2c("sensor", 0x44), _supply_input("sensor", 2.4, 3.6, 2), _ground("sensor")),
+            ports=(
+                _i2c("sensor", 0x44, device="sht31"),
+                _supply_input("sensor", 2.4, 3.6, 2),
+                _ground("sensor"),
+            ),
         ),
         Component(
             id="cmp_rtc",
@@ -159,7 +165,7 @@ def _electronics() -> list[Node]:
         Component(
             id="cmp_usb_supply",
             name="USB 5 V supply",
-            kind="power_supply",
+            kind="electronics.power_supply",
             ports=(
                 port(
                     "prt_usb_supply_5v",
@@ -173,7 +179,7 @@ def _electronics() -> list[Node]:
         Component(
             id="cmp_regulator",
             name="3.3 V regulator",
-            kind="regulator",
+            kind="electronics.regulator",
             ports=(
                 port(
                     "prt_regulator_vin",
@@ -269,10 +275,10 @@ def _links() -> ChangeSet:
         net(
             "net_i2c",
             "electrical.i2c_bus",
-            "prt_mcu_i2c",
+            *I2C_PINS.values(),
             *(f"prt_{d}_i2c" for d in I2C_DEVICES),
             name="I2C bus",
-        ),
+        ).model_copy(update={"parameters": params(**I2C_PINS)}),
         net(
             "net_5v",
             "electrical.power_rail",

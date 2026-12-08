@@ -151,7 +151,7 @@ def test_rejects_unregistered_port_type(r3: ProjectVersion, registry: PackRegist
     sensor = Component(
         id="cmp_sensor",
         name="Sensor",
-        kind="mcu_board",
+        kind="electronics.mcu_board",
         ports=(port("prt_sensor_out", "electrical.analog_output"),),
     )
 
@@ -192,7 +192,7 @@ def test_rejects_3v3_logic_into_flagged_5v_only_input(
         r3, change(UpdateNode(node=with_port(servo, five_volt_only), reason="datasheet")), registry
     )
 
-    assert [f.code for f in findings] == ["fixture.logic_level_too_low"]
+    assert [f.code for f in findings] == ["electronics.logic_level_too_low"]
     assert findings[0].node_ids[0] == "con_mcu_gpio_18__servo_pan_signal"
 
 
@@ -209,7 +209,7 @@ def test_rejects_supply_voltage_outside_input_range(
     )
 
     # Both servos and the MCU are fed from this output.
-    assert [f.code for f in findings] == ["fixture.voltage_out_of_range"] * 3
+    assert [f.code for f in findings] == ["electronics.voltage_out_of_range"] * 3
 
 
 def test_rejects_m3_screw_into_m4_insert(registry: PackRegistry) -> None:
@@ -414,7 +414,10 @@ def test_apply_never_mutates_its_inputs(r3: ProjectVersion, registry: PackRegist
 def upgrade_pan_servo(r3: ProjectVersion) -> ChangeSet:
     servo = component(r3, "cmp_servo_pan")
     upgraded = servo.model_copy(
-        update={"name": "Pan servo (metal gear)", "parameters": params(stall_torque=q(0.4, "N*m"))}
+        update={
+            "name": "Pan servo (metal gear)",
+            "parameters": params(stall_torque=q(0.4, "N*m"), rest_angle=q(90, "degree")),
+        }
     )
     torque_test = TestNode(
         id="tst_pan_torque",
@@ -560,6 +563,9 @@ def test_rejects_a_port_in_two_nets(r2: ProjectVersion, registry: PackRegistry) 
     findings = rejected(r2, change(AddNode(node=second_bus, reason="split bus")), registry)
 
     assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
+        # The electronics pack's bus validator: the second bus has no SDA and SCL pins.
+        ("electronics.i2c_pins_missing", ("net_i2c_2",), ()),
+        ("electronics.i2c_pins_missing", ("net_i2c_2",), ()),
         ("port.multiple_nets", ("cmp_sensor", "net_i2c", "net_i2c_2"), ("prt_sensor_i2c",)),
         ("port.multiple_nets", ("cmp_rtc", "net_i2c", "net_i2c_2"), ("prt_rtc_i2c",)),
     ]
@@ -650,7 +656,7 @@ def test_duplicate_i2c_address_is_an_error(r2: ProjectVersion, registry: PackReg
 
     assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
         (
-            "fixture.i2c_address_conflict",
+            "electronics.i2c_address_conflict",
             ("net_i2c", "cmp_rtc", "cmp_display"),
             ("prt_rtc_i2c", "prt_display_i2c"),
         )
@@ -672,7 +678,7 @@ def test_power_rail_budget_is_an_error(r2: ProjectVersion, registry: PackRegistr
     )
 
     assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
-        ("fixture.rail_budget_exceeded", ("net_3v3", "cmp_regulator"), ("prt_regulator_3v3",))
+        ("electronics.rail_budget_exceeded", ("net_3v3", "cmp_regulator"), ("prt_regulator_3v3",))
     ]
     assert findings[0].message == "rail net_3v3 draws 0.603 A but its supply gives 0.3 A"
 
@@ -942,7 +948,9 @@ def test_diff_covers_fields_parameters_ports_and_edges(r3: ProjectVersion) -> No
     changed = servo.model_copy(
         update={
             "description": "metal gear",
-            "parameters": params(stall_torque=q(0.25, "N*m"), mass=q(9, "g")),
+            "parameters": params(
+                stall_torque=q(0.25, "N*m"), rest_angle=q(90, "degree"), mass=q(9, "g")
+            ),
             "ports": (
                 *servo.ports[1:],
                 servo.ports[0].model_copy(update={"name": "spline"}),
@@ -988,7 +996,7 @@ def swap_sensor(r2: ProjectVersion) -> ChangeSet:
                     sensor.model_copy(
                         update={"name": "Temperature and humidity sensor (ADDR high)"}
                     ),
-                    port("prt_sensor_i2c", "electrical.i2c_target", address=0x45),
+                    port("prt_sensor_i2c", "electrical.i2c_target", address=0x45, device="sht31"),
                 ),
                 reason="ADDR pin tied high",
             ),

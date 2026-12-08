@@ -1,0 +1,216 @@
+{
+  "id": "esp32_devkit",
+  "name": "Generic ESP32 dev board (ESP32-WROOM-32, 38 pins)",
+  "logic_level_v": 3.3,
+  "firmware": {
+    "platform": "espressif32",
+    "board": "esp32dev",
+    "framework": "arduino"
+  },
+  "excluded_gpios": {
+    "1": "UART0 TX (USB serial)",
+    "3": "UART0 RX (USB serial)",
+    "6-11": "connected to the on-module SPI flash"
+  },
+  "gpios": [
+    {
+      "gpio": 0,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": true,
+      "note": "boot mode; must be high at reset to run"
+    },
+    {
+      "gpio": 2,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": true,
+      "note": "boot mode; on-board LED on many boards"
+    },
+    {
+      "gpio": 4,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 5,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": true,
+      "note": "SDIO timing at reset"
+    },
+    {
+      "gpio": 12,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": true,
+      "note": "flash voltage at reset; must be low for 3.3 V flash"
+    },
+    {
+      "gpio": 13,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 14,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 15,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": true,
+      "note": "boot log output at reset"
+    },
+    {
+      "gpio": 16,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 17,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 18,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 19,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 21,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": false,
+      "note": "default I2C SDA"
+    },
+    {
+      "gpio": 22,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": false,
+      "note": "default I2C SCL"
+    },
+    {
+      "gpio": 23,
+      "digital_out": true,
+      "pwm": true,
+      "adc": false,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 25,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 26,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 27,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 32,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 33,
+      "digital_out": true,
+      "pwm": true,
+      "adc": true,
+      "input_only": false,
+      "strapping": false
+    },
+    {
+      "gpio": 34,
+      "digital_out": false,
+      "pwm": false,
+      "adc": true,
+      "input_only": true,
+      "strapping": false
+    },
+    {
+      "gpio": 35,
+      "digital_out": false,
+      "pwm": false,
+      "adc": true,
+      "input_only": true,
+      "strapping": false
+    },
+    {
+      "gpio": 36,
+      "digital_out": false,
+      "pwm": false,
+      "adc": true,
+      "input_only": true,
+      "strapping": false
+    },
+    {
+      "gpio": 39,
+      "digital_out": false,
+      "pwm": false,
+      "adc": true,
+      "input_only": true,
+      "strapping": false
+    }
+  ]
+}
