@@ -306,6 +306,22 @@ def test_drafts_are_checked(
     assert list(store.root.iterdir()) == []  # nothing stored
 
 
+def test_the_artefacts_step_may_report_findings_instead(
+    toy: ProjectVersion, toy_registry: PackRegistry, store: LocalArtefactStore
+) -> None:
+    def failed(inputs: GeneratorInputs[float], result: JobResult) -> list[Finding]:
+        return [error("toy.compile_failed", "the job built nothing", "cmp_part")]
+
+    toy_registry.for_pack("toy").generator("toy.failing", replace(TOY, artefacts=failed))
+
+    findings = run_generator(
+        toy, toy_registry, "toy.failing", "cmp_part", FakeJobRunner(make), store
+    )
+
+    assert codes(findings) == ["toy.compile_failed"]
+    assert list(store.root.iterdir()) == []  # nothing stored
+
+
 def test_reading_an_unknown_node_is_an_error(
     toy: ProjectVersion, toy_registry: PackRegistry, store: LocalArtefactStore
 ) -> None:
