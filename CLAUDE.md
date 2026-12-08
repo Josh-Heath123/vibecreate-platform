@@ -37,7 +37,7 @@ mypy --strict. TypeScript strict, React, Vite, pnpm, TanStack Query, three.js
 PlatformIO for firmware.
 
 ## Commands
-just dev | just check | just test | just fmt | just db-migrate
+just setup | just dev | just check | just lint | just typecheck | just test | just boundaries | just fmt | just db-up | just db-down
 
 ## Never
 - Commit secrets or .env files.

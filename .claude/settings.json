@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(just *)",
+      "Bash(uv run *)",
+      "Bash(uv sync *)",
+      "Bash(pnpm install *)",
+      "Bash(pnpm run *)",
+      "Bash(pnpm dev *)",
+      "Bash(pnpm build *)",
+      "Bash(pnpm lint *)",
+      "Bash(pnpm fmt *)",
+      "Bash(pnpm fmt:check *)",
+      "Bash(pnpm typecheck *)",
+      "Bash(pnpm test *)",
+      "Bash(pnpm --dir frontend install *)",
+      "Bash(pnpm --dir frontend run *)",
+      "Bash(pnpm --dir frontend dev *)",
+      "Bash(pnpm --dir frontend build *)",
+      "Bash(pnpm --dir frontend lint *)",
+      "Bash(pnpm --dir frontend fmt *)",
+      "Bash(pnpm --dir frontend fmt:check *)",
+      "Bash(pnpm --dir frontend typecheck *)",
+      "Bash(pnpm --dir frontend test *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git blame *)",
+      "Bash(git ls-files *)",
+      "Bash(git rev-parse *)",
+      "Bash(git branch --show-current *)",
+      "Bash(git branch --list *)",
+      "Bash(git remote -v *)",
+      "Bash(git add *)",
+      "Bash(git commit *)"
+    ],
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(!.env.example)"
+    ]
+  }
+}
