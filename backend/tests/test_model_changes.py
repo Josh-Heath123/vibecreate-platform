@@ -223,7 +223,7 @@ def test_rejects_m3_screw_into_m4_insert(registry: PackRegistry) -> None:
 
     assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
         (
-            "fixture.thread_mismatch",
+            "mechanical.thread_mismatch",
             ("con_screw_1_thread__insert_1_thread", "cmp_screw_1", "cmp_insert_1"),
             ("prt_screw_1_thread", "prt_insert_1_thread"),
         )
@@ -710,7 +710,10 @@ def test_a_version_with_a_known_error_accepts_an_unrelated_change(
     display = component(r1, "cmp_display")
     new_part = display.model_copy(update={"id": "cmp_display_2", "ports": ()})
     pla_part = Component(
-        id="cmp_spacer", name="Spacer", kind="printed_part", parameters=params(material="PLA")
+        id="cmp_spacer",
+        name="Spacer",
+        kind="mechanical.printed_part",
+        parameters=params(material="PLA"),
     )
     blocked = apply_change_set(
         r1,
@@ -745,7 +748,7 @@ def broken_validator(version: ProjectVersion, ctx: ValidatorContext) -> list[Fin
 
 def test_a_crashing_rule_becomes_a_finding(r1: ProjectVersion) -> None:
     lenient = PackRegistry()
-    fixture_pack.register(lenient)
+    fixture_pack.register_all(lenient)
     buggy = lenient.for_pack("buggy")
     buggy.compatibility_rule("mechanical.lid_joint", "mechanical.lid_joint", broken_rule)
     buggy.validator("everything", broken_validator)
@@ -781,7 +784,7 @@ def test_a_second_crashing_validator_is_a_new_error(r1: ProjectVersion) -> None:
         return []
 
     lenient = PackRegistry()
-    fixture_pack.register(lenient)
+    fixture_pack.register_all(lenient)
     lenient.for_pack("buggy").validator("everything", broken_validator)
     lenient.for_pack("buggy").validator("mounts", crashes_on_mounts)
     known = validate(r1, lenient)
@@ -811,7 +814,7 @@ def test_a_crashing_net_validator_becomes_a_finding(r2: ProjectVersion) -> None:
         raise RuntimeError("boom")
 
     lenient = PackRegistry()
-    fixture_pack.register(lenient)
+    fixture_pack.register_all(lenient)
     lenient.for_pack("buggy").net_type("api_bus", ["data.http_server"], validator=broken_net)
     api_bus = Net(
         id="net_api",
@@ -879,7 +882,12 @@ def test_diff_reports_values_and_ignores_version_stamps(
 ) -> None:
     board = component(r1, "cmp_board")
     m25 = port(
-        "prt_board_hole_1", "mechanical.clearance_hole", hole_diameter=q(2.7, "mm"), thread="M2.5"
+        "prt_board_hole_1",
+        "mechanical.clearance_hole",
+        hole_diameter=q(2.7, "mm"),
+        thread="M2.5",
+        x=q(3.5, "mm"),
+        y=q(3.5, "mm"),
     )
     removed_edge = "edg_tst_r1_fit__references__cmp_board"
     after = r1.model_copy(

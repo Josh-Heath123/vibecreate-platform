@@ -37,16 +37,23 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
+# Sandbox job scripts run only in their container images (build123d, trimesh), which
+# are never installed in the back end.
+exclude = ["/cad/"]
 plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["--strict-markers"]
+# Docker tests need the CAD image (`just cad-image`); run them with `just test-docker`.
+addopts = ["--strict-markers", "-m", "not docker"]
+markers = ["docker: needs a Docker daemon and the vibecreate-cad image"]
 filterwarnings = ["error"]
 
 [tool.importlinter]
 root_package = "vibecreate"
+# Needed to forbid the CAD libraries, which are not installed in the back end.
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Core does not import packs, catalog or api"
@@ -58,3 +65,9 @@ forbidden_modules = ["vibecreate.packs", "vibecreate.catalog", "vibecreate.api"]
 name = "Packs are independent of each other"
 type = "independence"
 modules = ["vibecreate.packs.*"]
+
+[[tool.importlinter.contracts]]
+name = "CAD libraries run only in the CAD sandbox image"
+type = "forbidden"
+source_modules = ["vibecreate"]
+forbidden_modules = ["build123d", "trimesh", "OCP"]

@@ -213,14 +213,14 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_enclosure_base",
             name="Printed enclosure base",
-            kind="printed_part",
+            kind="mechanical.printed_part",
             parameters=params(material="PETG", max_extent=q(90, "mm")),
             ports=(port("prt_enclosure_base_rim", "mechanical.lid_joint"),),
         ),
         Component(
             id="cmp_enclosure_lid",
             name="Printed enclosure lid",
-            kind="printed_part",
+            kind="mechanical.printed_part",
             parameters=params(material="PETG", max_extent=q(90, "mm")),
             ports=(
                 port(
@@ -307,8 +307,10 @@ def _processes_and_guide() -> ChangeSet:
             Process(
                 id=f"prc_print_{part}",
                 name=f"Print enclosure {part}",
-                kind="fdm_print",
-                parameters=params(layer_height=q(0.2, "mm")),
+                kind="fdm.print",
+                parameters=params(
+                    layer_height=q(0.2, "mm"), printer_profile="generic_bedslinger_220"
+                ),
             )
             for part in ("base", "lid")
         ),

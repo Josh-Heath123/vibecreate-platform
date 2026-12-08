@@ -14,9 +14,10 @@ from vibecreate.core.packs.registry import PackRegistry
 
 @pytest.fixture
 def registry() -> PackRegistry:
-    """A strict registry (pack exceptions propagate) with the fixture pack registered."""
+    """A strict registry (pack exceptions propagate) with the real packs R1-R3 use and
+    the fixture pack registered."""
     registry = PackRegistry(strict=True)
-    fixture_pack.register(registry)
+    fixture_pack.register_all(registry)
     return registry
 
 
