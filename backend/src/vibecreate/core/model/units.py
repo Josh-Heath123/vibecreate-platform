@@ -170,7 +170,9 @@ def _require(dimension: str) -> AfterValidator:
 
 
 Length = Annotated[Quantity, _require("length")]
-"""A length; also used for thread pitch and lead."""
+"""A length. Thread pitch, belt pitch and screw lead are also Lengths: the travel per
+revolution, entered as for example ``8 mm`` (not ``8 mm/turn``, which pint gives an inverse
+angle and this alias rejects)."""
 Area = Annotated[Quantity, _require("area")]
 Volume = Annotated[Quantity, _require("volume")]
 Angle = Annotated[Quantity, _require("angle")]

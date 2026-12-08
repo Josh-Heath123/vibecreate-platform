@@ -179,3 +179,9 @@ def test_same_dimension_separates_tagged_units() -> None:
     assert not same_dimension(q("degree"), q("percent"))
     assert not same_dimension(q("byte"), q(""))
     assert same_dimension(q(""), q("percent"))
+
+
+def test_pitch_and_lead_are_lengths_per_revolution() -> None:
+    """A lead of 8 mm per revolution is entered as 8 mm; per-turn units are rejected."""
+    assert check_dimension(Quantity(value=8, unit="mm"), "length")
+    assert not check_dimension(Quantity(value=8, unit="mm/turn"), "length")
