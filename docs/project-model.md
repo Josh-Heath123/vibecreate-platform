@@ -1,6 +1,7 @@
 # Project model
 
-Status: draft v0.2 (after TASK-0002 friction log; implemented by TASK-0003). Frozen as v1
+Status: draft v0.2 (after TASK-0002 friction log; implemented by TASK-0003, including the
+thinker follow-ups on its report). Frozen as v1
 at the end of Phase 1. Changes to core entity types after v1 require an ADR.
 Decisions behind this version: ADR-0007.
 
@@ -39,6 +40,7 @@ Every node has: `id`, `type`, `name`, `description`, `parameters` (name -> Param
   `net_type`, Port has `port_type`. All four are registered strings, never enums.
 - `created_in` and `updated_in` are stamped by `apply_change_set`. Whatever an operation
   carries in those fields is overwritten. They are excluded from diffs and `describe`.
+  An UpdateNode that changes nothing else is not stamped (see change sets).
 - A Parameter has `value` (Quantity, str, int, float or bool), `derived: bool` and an
   optional free-text `expression`. It has no `name`; the mapping key is the name.
 - Models are deeply immutable: sequences are tuples, mappings are a core read-only
@@ -59,6 +61,11 @@ A port may belong to at most one Net.
 - A Net has `net_type` and `members` (two or more port ids). The registered net type says
   which port types may be members, how changes propagate, and may carry a validator over
   all members (for example: duplicate bus addresses, supply current budget).
+- Coupled property names are a pack convention: every port on a `coupled` connection or
+  net should have each of its `coupled_properties`, under that same name (for example an
+  insert body and the boss it presses into both use `outer_diameter`). A port that lacks
+  one gets a `connection.coupled_property_missing` warning (for nets too), because a change
+  on it could never cross the link.
 
 ## Edges
 
@@ -88,7 +95,9 @@ greater than that edge's `input_version`.
 ## Requirements
 
 - `subject` (optional): a node id plus either a parameter name, or a port id and
-  property name. It says which value the requirement is about.
+  property name. It says which value the requirement is about. The node must exist (a
+  missing subject node or port is an error), so a requirement captured before its
+  component gets its subject with an UpdateNode once the component exists.
 - `target` (optional): either a Quantity with `comparison` (lt | le | eq | ge | gt), or a
   Range with optional `min` and `max` Quantities.
 - A requirement with subject and target is evaluated during validation: unmet gives a
@@ -106,7 +115,12 @@ greater than that edge's `input_version`.
   with the findings of the previous version. **The change set is rejected only if it adds
   an error finding that was not already present.** Warnings never block. Pre-existing
   errors are reported but do not block, so a project with a known problem stays editable.
-  Finding identity is `(code, sorted node_ids, sorted port_ids)`.
+  Finding identity is `(code, sorted node_ids, sorted port_ids, rule)`. `rule` is set
+  (as `"<pack>:<rule name>"`) on `pack.rule_failed`, so two different crashing rules are
+  different findings.
+- An UpdateNode equal to the current node, ignoring `created_in`/`updated_in`, is a
+  no-op: it is not stamped (so it marks no artefact stale) and gives a `change.noop`
+  info finding. If every operation is a no-op, no new version is created.
 - Change-set status (proposed | rejected | applied), approval and undo belong to the
   persistence layer, not to the in-memory model.
 - `diff(before, after)` returns a structured diff with before/after values for fields,
@@ -114,23 +128,34 @@ greater than that edge's `input_version`.
 
 ## Change impact (dependency walk)
 
-`affected_by(version, changes)` returns the nodes that may be stale. `changes` is a list
-of `NodeChange(node_id, changed_properties)`, where `changed_properties` are port property
-names that changed. `changes_between(before, after)` computes them. Plain node ids are
-accepted and mean "no port property changed".
+`affected_by(version, changes, registry)` returns the nodes that may be stale; the
+registry supplies the connection and net types. `impact(...)` returns the same walk split
+into nodes that count as **changed** and nodes that are only **affected**. `changes` is a
+list of `NodeChange(node_id, changed_properties, changed_ports)`: `changed_ports` maps port
+ids to the names of their properties that changed, and `changed_properties` is their union.
+`changes_between(before, after)` computes them (every property of an added or removed port
+counts as changed). Plain node ids are accepted and mean "no port property changed".
 
 1. Dependency edges: if X is changed or affected, every node whose dependency edge
    targets X is affected, transitively.
 2. Connections and nets touching a changed node: the Connection/Net node and the
-   components on the other side are affected.
+   components on the other side are affected. A changed Connection/Net node affects the
+   components it links.
 3. They are also treated as **changed** (so the walk continues across their connections)
-   only if the connection or net type is `coupled` and one of its `coupled_properties` is
-   in the changed set. The changed set carried forward is that intersection. Otherwise the
+   only if the connection or net type is `coupled` and one of its `coupled_properties`
+   changed. The changed set carried forward is that intersection. Otherwise the
    connection is a boundary: the walk stops there except for dependency edges.
-4. Cycle-safe and pure.
+   Unregistered types are boundaries.
+4. Coupling is per port where that is known: from a node whose change names
+   `changed_ports`, only the properties of its ports on that connection or net count. A
+   node reached through coupling (or given without `changed_ports`) counts as changed as
+   a whole: its changed properties count on all its links.
+5. Affected-only nodes never cross connections or nets.
+6. Cycle-safe and pure.
 
-Example: a board's mounting-hole thread changes; screws (fastened, coupled on `thread`)
-become changed; inserts (fastened, coupled on `thread`) become changed; the printed base
+Example: one of a board's mounting-hole threads changes; the screw in that hole (fastened,
+coupled on `thread`) becomes changed, the other three screws are only affected; the
+insert under that screw (fastened, coupled on `thread`) becomes changed; the printed base
 (press-fit, coupled on `outer_diameter`) is affected but the walk stops there.
 
 ## Units
@@ -144,5 +169,10 @@ Mass, Density, Force, Torque, Pressure, Energy, Power, Voltage, Current, Charge,
 Resistance, Capacitance, Time, Frequency, AngularVelocity, LinearVelocity, Acceleration,
 Temperature (absolute), TemperatureDelta, Information, DataRate.
 
-Known limits: pint treats angles as dimensionless, so the angle check is a single
-isolated function; Torque also accepts joules (same dimension).
+Pitch and lead (thread pitch, belt pitch, screw lead) are entered as a Length per
+revolution: a lead of 8 mm per turn is `8 mm`. `8 mm/turn` is rejected, because pint
+gives it an inverse angle.
+
+Known limits: pint treats angles and information (bits) as dimensionless, so the check
+that tells them apart is a single isolated function; Torque also accepts joules (same
+dimension). TemperatureDelta rejects offset units such as `degC`.
