@@ -1,62 +1,148 @@
 # Project model
 
-Status: draft v0. Will be refined by the model-kernel spike (TASK-0002) and frozen as v1
-at the end of Phase 1. Changes to core entity types require an ADR.
+Status: draft v0.2 (after TASK-0002 friction log; implemented by TASK-0003). Frozen as v1
+at the end of Phase 1. Changes to core entity types after v1 require an ADR.
+Decisions behind this version: ADR-0007.
 
 The project model is a typed engineering graph that is independent of product category.
-Packs extend it by registering component kinds, port types, parameters and validators.
+Packs extend it by registering component kinds, process kinds, port types, connection
+types, net types and validators. Core ships with an empty registry.
 
 ## Core entity types
 
-| Entity | Meaning |
+| Entity (id prefix) | Meaning |
 | --- | --- |
-| Requirement | A measurable need, with units and an acceptance test |
-| Function | What the product must do, independent of how |
-| Subsystem | A grouping of components that realises functions |
-| Component | Anything that becomes a physical or software part. Its `kind` is registered by a pack (printed_part, purchased_part, mcu_board, firmware_module, web_app ...) |
-| Port | A typed connection point on a component (mechanical, electrical, data). Its `port_type` is registered by a pack |
-| Connection | A typed link between two compatible ports |
-| Parameter | A named quantity with units (pint), owned by a node, possibly derived |
-| Constraint | A rule linking parameters (for example torque margin >= 2) |
-| Artefact | A generated file with provenance (inputs and their versions) |
-| Process | How a component is made or obtained (fdm_print, purchase, laser_cut ...) |
-| Instruction | An ordered build-guide step referencing components and tools |
-| Test | A check that verifies a requirement, connection or artefact |
-| Decision | Recorded rationale, with alternatives considered |
-| Issue | An open risk or unresolved question |
+| Requirement (`req_`) | A measurable need: text, optional subject, optional target (value or range) |
+| Function (`fn_`) | What the product must do, independent of how |
+| Subsystem (`sub_`) | A grouping of components that realises functions |
+| Component (`cmp_`) | Anything that becomes a physical or software part. `kind` is pack-registered |
+| Port (`prt_`) | A typed connection point owned by a component. Not a node, but its id is globally unique and findings can name it |
+| Connection (`con_`) | A typed link between exactly two ports. `connection_type` is pack-registered |
+| Net (`net_`) | A typed link between two or more ports (bus, power rail, shared shaft). `net_type` is pack-registered. New in v0.2 |
+| Constraint (`cst_`) | A rule linking parameters. Text only until expression evaluation is designed |
+| Artefact (`art_`) | A generated file. Provenance lives on its `generated_from` edges |
+| Process (`prc_`) | How a component is made or obtained. `kind` is pack-registered |
+| Instruction (`ins_`) | An ordered build-guide step. What it refers to is expressed with edges |
+| Test (`tst_`) | A check. What it verifies is expressed with `verifies` edges |
+| Decision (`dec_`) | Recorded rationale, with alternatives considered |
+| Issue (`iss_`) | An open risk or unresolved question |
+
+Parameter is a value owned by a node or a port, not a node.
 
 ## Common fields
 
-Every node has: `id` (stable, prefixed by type, e.g. `cmp_...`), `type`, `kind` (for
-pack-extensible types), `name`, `description`, `parameters`, `status`, `created_in`
-(version), `updated_in` (version), and `source` (user, ai, pack).
+Every node has: `id`, `type`, `name`, `description`, `parameters` (name -> Parameter),
+`status` (proposed | auto_checked | approved | verified), `source` (user | ai | pack),
+`created_in` and `updated_in` (version numbers).
+
+- `kind` exists only on Component and Process. Connection has `connection_type`, Net has
+  `net_type`, Port has `port_type`. All four are registered strings, never enums.
+- `created_in` and `updated_in` are stamped by `apply_change_set`. Whatever an operation
+  carries in those fields is overwritten. They are excluded from diffs and `describe`.
+- A Parameter has `value` (Quantity, str, int, float or bool), `derived: bool` and an
+  optional free-text `expression`. It has no `name`; the mapping key is the name.
+- Models are deeply immutable: sequences are tuples, mappings are a core read-only
+  mapping type. JSON stays plain arrays and objects.
+
+## Ports
+
+A Port has `id`, `name`, `port_type` and `properties` (name -> Parameter). It has no
+`domain` field: the domain (mechanical | electrical | data) comes from the registered
+port type. A port type may set `max_connections`; net membership does not count toward it.
+A port may belong to at most one Net.
+
+## Connections and nets
+
+- A Connection has `port_a`, `port_b`, `connection_type`. The registered connection type
+  says which domains it may join, how changes propagate across it (below), and may carry
+  validation rules.
+- A Net has `net_type` and `members` (two or more port ids). The registered net type says
+  which port types may be members, how changes propagate, and may carry a validator over
+  all members (for example: duplicate bus addresses, supply current budget).
 
 ## Edges
 
-Typed, directed relations: satisfies, realises, part_of, has_port, connects,
-derived_from, generated_from, verifies, references, depends_on. The dependency walk
-follows edges marked as dependency-bearing to find stale nodes after a change.
+Typed, directed relations. Convention: **the source depends on the target.**
+
+| Edge | Typical source -> target | Carries dependency |
+| --- | --- | --- |
+| satisfies | Function/Component/Subsystem -> Requirement | yes |
+| realises | Component/Subsystem -> Function | yes |
+| part_of | Component -> Subsystem, Subsystem -> Subsystem | no |
+| interfaces_with | Subsystem/Function -> Subsystem/Function (concept level, before ports exist) | no |
+| derived_from | any -> any | yes |
+| generated_from | Artefact -> any; carries `input_version` | yes |
+| produces | Process -> Component | yes |
+| verifies | Test -> Requirement/Connection/Component/Artefact | yes |
+| references | Instruction/Test/Decision/Issue -> any | yes |
+| depends_on | any -> any (escape hatch; use a specific edge when one fits) | yes |
+
+Removed in v0.2: `has_port` (ports are owned by their component) and `connects` (renamed
+`interfaces_with`; physical links are Connections and Nets). The allowed node types for
+each edge are kept in one table in code.
+
+`generated_from` carries `input_version: int`, the version of the target node the
+artefact was generated from. An artefact is stale when any target's `updated_in` is
+greater than that edge's `input_version`.
+
+## Requirements
+
+- `subject` (optional): a node id plus either a parameter name, or a port id and
+  property name. It says which value the requirement is about.
+- `target` (optional): either a Quantity with `comparison` (lt | le | eq | ge | gt), or a
+  Range with optional `min` and `max` Quantities.
+- A requirement with subject and target is evaluated during validation: unmet gives a
+  `requirement.unmet` warning, a missing subject value gives `requirement.unevaluable`
+  info. Dimension mismatch between target and subject value is an error.
 
 ## Versions and change sets
 
-- A project has a linear list of versions. Each applied change set creates a version.
-- A change set is a list of operations (add_node, update_node, remove_node, add_edge,
-  remove_edge), each with a reason. It has an author (user or ai) and a status
-  (proposed, rejected, applied).
-- Applying a change set: schema validation, then pack validators, then a diff shown to
-  the user, then apply on approval. Undo creates a new version that reverses the change.
+- A project has a linear list of immutable versions. Each applied change set creates one.
+- A change set is a list of operations (AddNode, UpdateNode with full replacement,
+  RemoveNode, AddEdge, RemoveEdge), each with a reason, plus author and summary.
+- `parse_change_set(data)` turns raw input (for example from the AI) into a ChangeSet or
+  `schema.invalid` findings. It never raises for bad input.
+- Applying: apply operations, stamp versions, validate the whole new version, then compare
+  with the findings of the previous version. **The change set is rejected only if it adds
+  an error finding that was not already present.** Warnings never block. Pre-existing
+  errors are reported but do not block, so a project with a known problem stays editable.
+  Finding identity is `(code, sorted node_ids, sorted port_ids)`.
+- Change-set status (proposed | rejected | applied), approval and undo belong to the
+  persistence layer, not to the in-memory model.
+- `diff(before, after)` returns a structured diff with before/after values for fields,
+  parameters and port properties. `describe` renders it as text.
+
+## Change impact (dependency walk)
+
+`affected_by(version, changes)` returns the nodes that may be stale. `changes` is a list
+of `NodeChange(node_id, changed_properties)`, where `changed_properties` are port property
+names that changed. `changes_between(before, after)` computes them. Plain node ids are
+accepted and mean "no port property changed".
+
+1. Dependency edges: if X is changed or affected, every node whose dependency edge
+   targets X is affected, transitively.
+2. Connections and nets touching a changed node: the Connection/Net node and the
+   components on the other side are affected.
+3. They are also treated as **changed** (so the walk continues across their connections)
+   only if the connection or net type is `coupled` and one of its `coupled_properties` is
+   in the changed set. The changed set carried forward is that intersection. Otherwise the
+   connection is a boundary: the walk stops there except for dependency edges.
+4. Cycle-safe and pure.
+
+Example: a board's mounting-hole thread changes; screws (fastened, coupled on `thread`)
+become changed; inserts (fastened, coupled on `thread`) become changed; the printed base
+(press-fit, coupled on `outer_diameter`) is affected but the walk stops there.
 
 ## Units
 
-All physical quantities are stored as value + unit and validated with pint. No bare
-floats for lengths, voltages, currents, forces, torques, masses or temperatures.
+All physical quantities are value + unit, validated with pint. No bare floats for
+physical values. Quantity `==` is representational (`1000 mm` != `1 m`); anything that
+compares magnitudes (validators, requirement evaluation) compares through pint.
 
-## Example: R3 pan-tilt (sketch)
+Dimension aliases: Length (also used for thread pitch and lead), Area, Volume, Angle,
+Mass, Density, Force, Torque, Pressure, Energy, Power, Voltage, Current, Charge,
+Resistance, Capacitance, Time, Frequency, AngularVelocity, LinearVelocity, Acceleration,
+Temperature (absolute), TemperatureDelta, Information, DataRate.
 
-- Function `fn_pan`: rotate payload about vertical axis, range 180 deg, 1 s.
-- Component `cmp_servo_pan` (kind purchased_part / servo) with ports: `horn`
-  (mechanical, spline_25t), `signal` (electrical, pwm_input), `power` (electrical,
-  power_in 4.8-6 V).
-- Component `cmp_base` (kind printed_part) with port `servo_pocket` (mechanical).
-- Connection `cmp_base.servo_pocket` <-> `cmp_servo_pan.body`.
-- Connection `cmp_mcu.gpio_18` <-> `cmp_servo_pan.signal`.
+Known limits: pint treats angles as dimensionless, so the angle check is a single
+isolated function; Torque also accepts joules (same dimension).
