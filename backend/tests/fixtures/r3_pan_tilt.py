@@ -198,9 +198,9 @@ def _components() -> ChangeSet:
 
 def _connections() -> ChangeSet:
     nodes = [
-        connection("prt_base_pan_pocket", "prt_servo_pan_body", "mechanical.press_fit"),
+        connection("prt_base_pan_pocket", "prt_servo_pan_body", "mechanical.pocket_fit"),
         connection("prt_servo_pan_horn", "prt_pan_bracket_horn_mount", "mechanical.spline"),
-        connection("prt_pan_bracket_tilt_pocket", "prt_servo_tilt_body", "mechanical.press_fit"),
+        connection("prt_pan_bracket_tilt_pocket", "prt_servo_tilt_body", "mechanical.pocket_fit"),
         connection("prt_servo_tilt_horn", "prt_tilt_bracket_horn_mount", "mechanical.spline"),
         connection("prt_mcu_gpio_18", "prt_servo_pan_signal", "electrical.wire"),
         connection("prt_mcu_gpio_19", "prt_servo_tilt_signal", "electrical.wire"),

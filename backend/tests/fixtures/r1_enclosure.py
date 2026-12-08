@@ -124,7 +124,7 @@ def _components() -> ChangeSet:
             parameters=params(material="PLA", wall_thickness=q(2.4, "mm"), max_extent=q(110, "mm")),
             ports=[
                 *(
-                    port(f"prt_base_boss_{i}", "mechanical.insert_boss", hole_diameter=q(4, "mm"))
+                    port(f"prt_base_boss_{i}", "mechanical.insert_boss", outer_diameter=q(4, "mm"))
                     for i in CORNERS
                 ),
                 port("prt_base_rim", "mechanical.lid_joint"),

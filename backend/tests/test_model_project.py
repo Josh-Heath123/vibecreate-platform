@@ -6,6 +6,7 @@ from vibecreate.core.model.nodes import (
     Component,
     Connection,
     Function,
+    Net,
     Node,
     Parameter,
     Parameters,
@@ -328,3 +329,31 @@ def test_version_lookup_helpers(r3: ProjectVersion) -> None:
     assert r3.node("cmp_nothing") is None
     assert r3.port_owners()["prt_servo_pan_signal"] is servo
     assert len(list(r3.connections())) == 13
+
+
+def test_coupled_links_warn_about_ports_without_the_coupled_property(
+    small_registry: PackRegistry,
+) -> None:
+    pack = small_registry.for_pack("coupled")
+    pack.connection_type("press", ["mechanical"], "coupled", ["diameter", "depth"])
+    pack.net_type("ring", ["data.link"], "coupled", ["rate"])
+    v = version(
+        part("cmp_a", peg("prt_a"), Port(id="prt_l1", name="l", port_type="data.link")),
+        part(
+            "cmp_b",
+            peg("prt_b", port_type="mechanical.hole"),
+            Port(id="prt_l2", name="l", port_type="data.link"),
+        ),
+        Connection(id="con_ab", name="ab", port_a="prt_a", port_b="prt_b", connection_type="press"),
+        Net(id="net_r", name="r", net_type="ring", members=("prt_l1", "prt_l2")),
+    )
+
+    findings = validate(v, small_registry)
+
+    assert [(f.severity, f.code, f.node_ids, f.port_ids) for f in findings] == [
+        ("warning", "connection.coupled_property_missing", ("con_ab", "cmp_a"), ("prt_a",)),
+        ("warning", "connection.coupled_property_missing", ("con_ab", "cmp_b"), ("prt_b",)),
+        ("warning", "connection.coupled_property_missing", ("net_r", "cmp_a"), ("prt_l1",)),
+        ("warning", "connection.coupled_property_missing", ("net_r", "cmp_b"), ("prt_l2",)),
+    ]
+    assert "coupled on 'depth', but port prt_a of cmp_a has no 'depth'" in findings[0].message

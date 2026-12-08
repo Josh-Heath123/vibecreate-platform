@@ -64,7 +64,8 @@ PORT_TYPES: dict[str, dict[str, PropertySpec]] = {
     "mechanical.threaded_male": {"thread": STRING},
     "mechanical.threaded_female": {"thread": STRING},
     "mechanical.insert_body": {"outer_diameter": LENGTH},
-    "mechanical.insert_boss": {"hole_diameter": LENGTH},
+    # Named like the insert's property: press fits are coupled on outer_diameter.
+    "mechanical.insert_boss": {"outer_diameter": LENGTH},
     "mechanical.panel_mount": {"width": LENGTH, "height": LENGTH},
     "mechanical.panel_cutout": {"width": LENGTH, "height": LENGTH},
     "mechanical.lid_joint": {},
@@ -108,6 +109,7 @@ BOUNDARY_CONNECTION_TYPES: dict[str, Domain] = {
     "mechanical.panel_mount": "mechanical",
     "mechanical.snap_fit": "mechanical",
     "mechanical.spline": "mechanical",
+    "mechanical.pocket_fit": "mechanical",
     "electrical.wire": "electrical",
     "data.http": "data",
 }

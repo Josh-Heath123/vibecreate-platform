@@ -94,7 +94,9 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
     parameters/properties against the registered specs; connections (ports exist,
     registered connection type, domains, ``max_connections``, then compatibility rules);
     nets (registered type, members exist and are allowed, a port in at most one net,
-    then the net validator); requirements; and finally model-level validators.
+    then the net validator); requirements; and finally model-level validators. A port on
+    a coupled connection or net that lacks a coupled property gets a
+    ``connection.coupled_property_missing`` warning.
 
     Pack rules and validators only see ports that passed their own checks. A rule that
     raises becomes a ``pack.rule_failed`` error, unless the registry is strict.
@@ -378,6 +380,10 @@ def _check_connections(
         spec_a, spec_b = registry.port_type(port_a.port_type), registry.port_type(port_b.port_type)
         if spec_a is None or spec_b is None:
             continue  # already reported as port.unregistered_type
+        for port, owner in ((port_a, owner_a), (port_b, owner_b)):
+            findings += _missing_coupled_properties(
+                connection.id, type_spec.coupled_properties, port, owner
+            )
         if spec_a.domain != spec_b.domain:
             findings.append(
                 error(
@@ -512,6 +518,11 @@ def _check_nets(
                 valid = False
             else:
                 members.append(NetMember(port=port, component=owner, spec=port_spec))
+        if type_spec is not None:
+            for member in members:
+                findings += _missing_coupled_properties(
+                    net.id, type_spec.coupled_properties, member.port, member.component
+                )
         if valid and type_spec is not None and type_spec.validator is not None:
             context = NetContext(
                 version=version, net=net, net_type=type_spec, members=tuple(members)
@@ -537,6 +548,28 @@ def _check_nets(
                 )
             )
     return findings
+
+
+def _missing_coupled_properties(
+    link_id: str, coupled: Iterable[str], port: Port, owner: Component
+) -> list[Finding]:
+    """Warn when a port on a coupled connection or net lacks one of its coupled properties.
+
+    Coupled property names are a pack convention: both sides must use the same name, or a
+    change on this port can never cross the link.
+    """
+    return [
+        warning(
+            "connection.coupled_property_missing",
+            f"{link_id} is coupled on {name!r}, but port {port.id} of {owner.id} has no "
+            f"{name!r} property",
+            link_id,
+            owner.id,
+            port_ids=(port.id,),
+        )
+        for name in sorted(coupled)
+        if name not in port.properties
+    ]
 
 
 def _tagged(finding: Finding, node_ids: Iterable[str], port_ids: Iterable[str]) -> Finding:
