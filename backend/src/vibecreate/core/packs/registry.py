@@ -1,26 +1,33 @@
 """The pack registry: what capability packs register with the core.
 
-The registry ships empty. Packs call its ``register_*`` methods from their ``register``
-function (see docs/pack-interface.md); the model validator reads it back.
+The registry ships empty. A pack gets a :class:`PackRegistrar` with
+``registry.for_pack("<name>")`` and registers through it from its ``register`` function
+(see docs/pack-interface.md); every registration is stamped with the pack name. The model
+validator reads the registry back through the lookup methods of :class:`PackRegistry`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from typing import Literal, Self
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from vibecreate.core.model.nodes import Domain, Port
+from vibecreate.core.model.frozen import FrozenDict
+from vibecreate.core.model.nodes import Component, Connection, Domain, Net, Port
 from vibecreate.core.model.units import DIMENSIONS
 from vibecreate.core.validation.findings import Finding
 
-CompatibilityRule = Callable[[Port, Port], list[Finding]]
-"""Checks a pair of connected ports and returns findings (empty if fine).
+if TYPE_CHECKING:
+    from vibecreate.core.model.project import ProjectVersion
 
-Every rule is called for every connection whose port types are registered, with the ports
-in the order the connection lists them; a rule ignores pairs it is not about.
-"""
+Propagation = Literal["boundary", "coupled"]
+"""How a change crosses a connection or net in the dependency walk (see dependencies.py)."""
+
+
+class RegistryError(ValueError):
+    """A registration is invalid, for example because its name is already registered."""
 
 
 class PropertySpec(BaseModel):
@@ -47,15 +54,7 @@ class PropertySpec(BaseModel):
         return self
 
 
-class PortTypeSpec(BaseModel):
-    """A registered port type: its domain and the properties a port of this type has."""
-
-    model_config = ConfigDict(frozen=True)
-
-    port_type: str
-    domain: Domain
-    properties: dict[str, PropertySpec] = {}
-    description: str = ""
+PropertySpecs = FrozenDict[str, PropertySpec]
 
 
 class ComponentKindSpec(BaseModel):
@@ -64,73 +63,331 @@ class ComponentKindSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kind: str
-    parameters: dict[str, PropertySpec] = {}
+    pack: str
+    parameters: PropertySpecs = PropertySpecs()
     description: str = ""
 
 
+class ProcessKindSpec(BaseModel):
+    """A registered process kind."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    pack: str
+    description: str = ""
+
+
+class PortTypeSpec(BaseModel):
+    """A registered port type: its domain and the properties a port of this type has.
+
+    ``max_connections`` limits how many Connections may use one port of this type; net
+    membership does not count toward it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    port_type: str
+    pack: str
+    domain: Domain
+    properties: PropertySpecs = PropertySpecs()
+    max_connections: int | None = Field(default=None, ge=1)
+    description: str = ""
+
+
+class _LinkTypeSpec(BaseModel):
+    """What connection types and net types share: how changes propagate across them."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pack: str
+    propagation: Propagation = "boundary"
+    coupled_properties: frozenset[str] = frozenset()
+    """Port property names a change crosses on. Only for ``coupled`` propagation."""
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _check_propagation(self) -> Self:
+        if (self.propagation == "coupled") != bool(self.coupled_properties):
+            raise ValueError("coupled propagation needs coupled_properties, and only it has them")
+        return self
+
+
+class ConnectionTypeSpec(_LinkTypeSpec):
+    """A registered connection type: which domains it may join and how changes cross it."""
+
+    connection_type: str
+    domains: frozenset[Domain] = Field(min_length=1)
+
+
+class NetTypeSpec(_LinkTypeSpec):
+    """A registered net type: which port types may be members, propagation, validator."""
+
+    net_type: str
+    member_port_types: frozenset[str] = Field(min_length=1)
+    validator: NetValidator | None = None
+
+
+@dataclass(frozen=True)
+class ConnectionContext:
+    """What a compatibility rule sees. ``port_a`` has the rule's first port type."""
+
+    version: ProjectVersion
+    connection: Connection
+    connection_type: ConnectionTypeSpec
+    port_a: Port
+    port_b: Port
+    component_a: Component
+    component_b: Component
+    spec_a: PortTypeSpec
+    spec_b: PortTypeSpec
+
+
+@dataclass(frozen=True)
+class NetMember:
+    """One member of a net: the port, the component that owns it and its port type."""
+
+    port: Port
+    component: Component
+    spec: PortTypeSpec
+
+
+@dataclass(frozen=True)
+class NetContext:
+    """What a net validator sees: the net, its type and its members in member order."""
+
+    version: ProjectVersion
+    net: Net
+    net_type: NetTypeSpec
+    members: tuple[NetMember, ...]
+
+
+@dataclass(frozen=True)
+class ValidatorContext:
+    """What a model-level validator sees besides the version.
+
+    ``invalid_ports`` are the IDs of ports that failed their own checks (unregistered
+    type, missing or mistyped property); validators should skip them.
+    """
+
+    port_types: FrozenDict[str, PortTypeSpec]
+    port_owners: FrozenDict[str, Component]
+    invalid_ports: frozenset[str]
+
+
+CompatibilityRule = Callable[[ConnectionContext], Iterable[Finding]]
+"""Checks one connection between two port types and returns findings (empty if fine)."""
+
+NetValidator = Callable[[NetContext], Iterable[Finding]]
+"""Checks one net over all its members."""
+
+ModelValidator = Callable[["ProjectVersion", ValidatorContext], Iterable[Finding]]
+"""Checks a whole version."""
+
+NetTypeSpec.model_rebuild()
+
+
+@dataclass(frozen=True)
+class RegisteredRule:
+    """A compatibility rule with the pack that registered it and the pair it is for."""
+
+    pack: str
+    name: str
+    port_type_a: str
+    port_type_b: str
+    rule: CompatibilityRule
+
+
+@dataclass(frozen=True)
+class RegisteredValidator:
+    """A model-level validator with the pack that registered it."""
+
+    pack: str
+    name: str
+    fn: ModelValidator
+
+
 class PackRegistry:
-    """Component kinds, process kinds, port types and port compatibility rules from packs."""
+    """Everything packs register: kinds, port, connection and net types, rules, validators.
 
-    def __init__(self) -> None:
+    With ``strict=True`` (all tests) an exception raised by a pack rule or validator
+    propagates; otherwise validation turns it into a ``pack.rule_failed`` finding.
+    """
+
+    def __init__(self, *, strict: bool = False) -> None:
+        self.strict = strict
         self._component_kinds: dict[str, ComponentKindSpec] = {}
-        self._process_kinds: dict[str, str] = {}
+        self._process_kinds: dict[str, ProcessKindSpec] = {}
         self._port_types: dict[str, PortTypeSpec] = {}
-        self._rules: list[CompatibilityRule] = []
+        self._connection_types: dict[str, ConnectionTypeSpec] = {}
+        self._net_types: dict[str, NetTypeSpec] = {}
+        self._rules: dict[frozenset[str], list[RegisteredRule]] = {}
+        self._validators: dict[str, RegisteredValidator] = {}
 
-    def register_component_kind(
-        self,
-        kind: str,
-        parameters: dict[str, PropertySpec] | None = None,
-        description: str = "",
-    ) -> None:
-        """Register a component kind. Raises ``ValueError`` if it is already registered."""
-        _require_new(kind, self._component_kinds, "component kind")
-        self._component_kinds[kind] = ComponentKindSpec(
-            kind=kind, parameters=parameters or {}, description=description
-        )
-
-    def register_process_kind(self, kind: str, description: str = "") -> None:
-        """Register a process kind. Raises ``ValueError`` if it is already registered."""
-        _require_new(kind, self._process_kinds, "process kind")
-        self._process_kinds[kind] = description
-
-    def register_port_type(
-        self,
-        port_type: str,
-        domain: Domain,
-        properties: dict[str, PropertySpec] | None = None,
-        description: str = "",
-    ) -> None:
-        """Register a port type. Raises ``ValueError`` if it is already registered."""
-        _require_new(port_type, self._port_types, "port type")
-        self._port_types[port_type] = PortTypeSpec(
-            port_type=port_type, domain=domain, properties=properties or {}, description=description
-        )
-
-    def register_compatibility_rule(self, rule: CompatibilityRule) -> None:
-        """Register a rule that checks every pair of connected ports."""
-        self._rules.append(rule)
+    def for_pack(self, pack: str) -> PackRegistrar:
+        """Return a registrar that stamps every registration with ``pack``."""
+        if not pack:
+            raise RegistryError("pack name must not be empty")
+        return PackRegistrar(self, pack)
 
     def component_kind(self, kind: str) -> ComponentKindSpec | None:
         """Return the spec of a registered component kind, or None."""
         return self._component_kinds.get(kind)
 
-    def has_process_kind(self, kind: str) -> bool:
-        """Return True if ``kind`` is a registered process kind."""
-        return kind in self._process_kinds
+    def process_kind(self, kind: str) -> ProcessKindSpec | None:
+        """Return the spec of a registered process kind, or None."""
+        return self._process_kinds.get(kind)
 
     def port_type(self, port_type: str) -> PortTypeSpec | None:
         """Return the spec of a registered port type, or None."""
         return self._port_types.get(port_type)
 
+    def port_types(self) -> FrozenDict[str, PortTypeSpec]:
+        """Return every registered port type, keyed by name."""
+        return FrozenDict(self._port_types)
+
+    def connection_type(self, connection_type: str) -> ConnectionTypeSpec | None:
+        """Return the spec of a registered connection type, or None."""
+        return self._connection_types.get(connection_type)
+
+    def net_type(self, net_type: str) -> NetTypeSpec | None:
+        """Return the spec of a registered net type, or None."""
+        return self._net_types.get(net_type)
+
+    def rules_for(self, port_type_a: str, port_type_b: str) -> tuple[RegisteredRule, ...]:
+        """Return the rules registered for this unordered pair of port types."""
+        return tuple(self._rules.get(frozenset((port_type_a, port_type_b)), ()))
+
     @property
-    def compatibility_rules(self) -> tuple[CompatibilityRule, ...]:
-        """All registered compatibility rules, in registration order."""
-        return tuple(self._rules)
+    def validators(self) -> tuple[RegisteredValidator, ...]:
+        """All model-level validators, in registration order."""
+        return tuple(self._validators.values())
+
+
+class PackRegistrar:
+    """Registers one pack's capabilities. Obtain it with :meth:`PackRegistry.for_pack`.
+
+    Every method raises :class:`RegistryError` if the name is empty or already registered.
+    """
+
+    def __init__(self, registry: PackRegistry, pack: str) -> None:
+        self._registry = registry
+        self.pack = pack
+
+    def component_kind(
+        self,
+        name: str,
+        properties: Mapping[str, PropertySpec] | None = None,
+        description: str = "",
+    ) -> None:
+        """Register a component kind and the parameters its components have."""
+        _require_new(name, self._registry._component_kinds, "component kind")
+        self._registry._component_kinds[name] = ComponentKindSpec(
+            kind=name, pack=self.pack, parameters=PropertySpecs(properties), description=description
+        )
+
+    def process_kind(self, name: str, description: str = "") -> None:
+        """Register a process kind."""
+        _require_new(name, self._registry._process_kinds, "process kind")
+        self._registry._process_kinds[name] = ProcessKindSpec(
+            kind=name, pack=self.pack, description=description
+        )
+
+    def port_type(
+        self,
+        name: str,
+        domain: Domain,
+        properties: Mapping[str, PropertySpec] | None = None,
+        max_connections: int | None = None,
+        description: str = "",
+    ) -> None:
+        """Register a port type. The domain lives here, not on ports."""
+        _require_new(name, self._registry._port_types, "port type")
+        self._registry._port_types[name] = _build(
+            PortTypeSpec,
+            port_type=name,
+            pack=self.pack,
+            domain=domain,
+            properties=PropertySpecs(properties),
+            max_connections=max_connections,
+            description=description,
+        )
+
+    def connection_type(
+        self,
+        name: str,
+        domains: Iterable[Domain],
+        propagation: Propagation = "boundary",
+        coupled_properties: Iterable[str] = (),
+        description: str = "",
+    ) -> None:
+        """Register a connection type: the domains it may join and how changes cross it."""
+        _require_new(name, self._registry._connection_types, "connection type")
+        self._registry._connection_types[name] = _build(
+            ConnectionTypeSpec,
+            connection_type=name,
+            pack=self.pack,
+            domains=frozenset(domains),
+            propagation=propagation,
+            coupled_properties=frozenset(coupled_properties),
+            description=description,
+        )
+
+    def net_type(
+        self,
+        name: str,
+        member_port_types: Iterable[str],
+        propagation: Propagation = "boundary",
+        coupled_properties: Iterable[str] = (),
+        validator: NetValidator | None = None,
+        description: str = "",
+    ) -> None:
+        """Register a net type, the port types its members may have and its validator."""
+        _require_new(name, self._registry._net_types, "net type")
+        self._registry._net_types[name] = _build(
+            NetTypeSpec,
+            net_type=name,
+            pack=self.pack,
+            member_port_types=frozenset(member_port_types),
+            propagation=propagation,
+            coupled_properties=frozenset(coupled_properties),
+            validator=validator,
+            description=description,
+        )
+
+    def compatibility_rule(
+        self, port_type_a: str, port_type_b: str, rule: CompatibilityRule
+    ) -> None:
+        """Register a rule for connections between this unordered pair of port types.
+
+        The rule's name is its ``__name__``. In the context it receives, ``port_a`` has
+        ``port_type_a`` (for a pair of equal types, the connection's order is kept).
+        """
+        name = getattr(rule, "__name__", repr(rule))
+        rules = self._registry._rules.setdefault(frozenset((port_type_a, port_type_b)), [])
+        if any(r.name == name for r in rules):
+            raise RegistryError(
+                f"compatibility rule {name!r} for ({port_type_a}, {port_type_b}) is already "
+                "registered"
+            )
+        rules.append(RegisteredRule(self.pack, name, port_type_a, port_type_b, rule))
+
+    def validator(self, name: str, fn: ModelValidator) -> None:
+        """Register a whole-model validator: ``fn(version, ctx) -> findings``."""
+        _require_new(name, self._registry._validators, "validator")
+        self._registry._validators[name] = RegisteredValidator(self.pack, name, fn)
 
 
 def _require_new(name: str, existing: Mapping[str, object], what: str) -> None:
     if not name:
-        raise ValueError(f"{what} must not be empty")
+        raise RegistryError(f"{what} name must not be empty")
     if name in existing:
-        raise ValueError(f"{what} {name!r} is already registered")
+        raise RegistryError(f"{what} {name!r} is already registered")
+
+
+def _build[S: BaseModel](spec_class: type[S], **fields: object) -> S:
+    """Build a spec, turning a validation error into a :class:`RegistryError`."""
+    try:
+        return spec_class.model_validate(fields)
+    except ValueError as exc:
+        raise RegistryError(str(exc)) from exc
