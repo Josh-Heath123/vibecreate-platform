@@ -153,7 +153,8 @@ prettier 3.10.2, vitest 5.1.2, jsdom 31.0.1, @testing-library/react 16.3.3,
 @testing-library/dom 10.4.2, @testing-library/jest-dom 8.0.0, @types/react 19.3.3,
 @types/react-dom 19.3.0, @types/node 26.6.11.
 
-CI actions: actions/checkout v7, astral-sh/setup-uv v10, pnpm/action-setup v6,
+CI actions: actions/checkout v7, astral-sh/setup-uv v10.4.2 (pinned exactly: it publishes
+no floating `v10` tag, which failed the first CI run), pnpm/action-setup v6,
 actions/setup-node v7. Postgres image: postgres:16 (16.16).
 
 ## Open issues and questions for the thinker
