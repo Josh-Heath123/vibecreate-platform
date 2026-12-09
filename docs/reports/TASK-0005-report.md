@@ -1,6 +1,6 @@
 # TASK-0005 report: Firmware pipeline spike (PlatformIO in the sandbox, electronics and firmware packs)
 
-Branch: task/0005-firmware-spike    Commits: 53f56d8 e190a5e 5020e31 5c4b17b (+ this report)    Date: 2026-12-08
+Branch: task/0005-firmware-spike    Commits: 53f56d8 e190a5e 5020e31 5c4b17b 4dcd94f; thinker follow-ups 5a9b55b 9be262f (+ this update)    Date: 2026-12-08
 
 ## Summary
 The model now drives compiled, host-tested ESP32 firmware for R3 (two servos) and R2 (an I2C sensor on a bus net):
@@ -225,6 +225,22 @@ These were the latest releases on 2026-12-08.
 - **The serial protocol** (115200 baud, line commands, `ready` on boot) is in the `main.cpp` header comment. A machine-readable protocol description (commands, value ranges from `limits.h`) should become an artefact value or file, so the browser console and the companion app can offer the right commands.
 - **The binary is not reproducible**: two builds of the same sources differ (`firmware.bin` hashes in the determinism test are not compared). Flashing should therefore key on the artefact's `sha256` as stored, not on rebuilding.
 - I did not do a manual `esptool` flash. No ESP32 board was confirmed available, and it is optional. With a board connected, the command for the stored app image on a board that already has a bootloader is: `esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash 0x10000 <var/artefacts/...bin>`. A blank board needs the other three files above.
+
+## Thinker follow-ups
+Decisions on this report, applied on the same branch, one commit each, with `just check` passing after each:
+
+1. **ADR-0008 accepted** (5a9b55b): a generator's `artefacts` step may return findings. `docs/decisions/ADR-0008-generator-findings.md` sets out the context, decision and consequences. `docs/pack-interface.md` now lists ADR-0008 and documents the convention for job outcome versus job failure: exit 0 when the job ran to completion, and report the outcome in the job's own output.
+2. **`tests.json` stays fresh when a pin moves** (9be262f). This is the correct provenance. New test: `test_firmware.py::test_moving_a_pin_leaves_the_test_results_fresh`. It asserts that the test results are made from exactly the module, the two servos and the two range requirements, never the MCU or the wire, and that after a pin move they are fresh while the binary is stale. The acceptance note above is reworded.
+3. **`rest_angle` stays as the subject of R3's range requirements**, as a spike workaround (Decision 4, friction 2). Later work arising from this report:
+   - **A model concept for commanded or runtime values**, as opposed to rest or static parameters. A requirement such as "the pan servo is commanded between 0 and 180 degrees" should have a subject that means the commanded value, so it neither borrows `rest_angle` nor is "met" by any one value inside the range.
+   - **Pin the PlatformIO internals the sandbox relies on**, with a smoke test that fails loudly when PlatformIO is upgraded:
+     - the writable home with symlinked `packages`, `platforms` and `lib` (lock files beside them);
+     - the copy of Unity into `.pio/libdeps/<env>`, because `pio test` ignores global libraries;
+     - esptool's PyInstaller scratch in `$TMPDIR`.
+
+     The test should run inside the image with the job's sandbox flags. It should check each assumption directly (lock-file paths, the test framework spec in `EXTRA_LIB_DEPS`, no network access during `pio run` and `pio test`), not only that a full build happens to pass.
+   - **Firmware image size** (7.4 GB unpacked, 4.9 GB of it toolchains): look at a shared read-only build cache, a slimmer base, or dropping platform packages the ESP32 build does not use, if the platform can be told it does not need them.
+   - **Bootloader and partition artefacts for browser flashing**: return `bootloader.bin`, `partitions.bin` and `boot_app0.bin` (or a merged image), plus a flash manifest with chip, flash settings and offsets, as set out in section 4.
 
 ## Deviations from the task
 - **`tests.json` stays fresh when a pin moves** (Decision 8). The thinker confirmed this is the correct provenance: the host tests do not use `pins.h`. So "marks the firmware artefacts stale" holds for the artefacts made from the pin, which are the binary, the sources and the build log.
