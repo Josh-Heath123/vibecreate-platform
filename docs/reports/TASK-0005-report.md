@@ -124,7 +124,7 @@ tests.json     /home/flosh/code/vibecreate/var/artefacts/5372d964...ed12.json
 - [x] `just fw-r3` and `just fw-r2` compile and pass their host tests with no network (above). Every job runs with `--network none`. PlatformIO does not try the network at all, because the platforms, libraries and Unity are already in place: R3 takes 13 to 15 s.
 - [x] Moving R3's pan servo signal to another GPIO through a change set (GPIO 18 to 25, an UpdateNode on the wire's `port_a`):
   - changes `pins.h` (`#define PIN_PAN 25`);
-  - marks `firmware.bin`, `source.tar.gz` and `build.log` stale (`tests.json` stays fresh, Decision 8);
+  - marks every firmware artefact made from the pin stale: `firmware.bin`, `source.tar.gz` and `build.log`. `tests.json` correctly stays fresh, because the host tests are not made from the pins (Decision 8, confirmed by the thinker; `test_firmware.py::test_moving_a_pin_leaves_the_test_results_fresh`);
   - regenerating gives new hashes for the binary and the sources, and nothing is left stale.
 
   Tests: `test_firmware.py::test_moving_the_pan_signal_changes_pins_h_and_the_artefacts` (fake job) and `test_firmware_docker.py::test_moving_the_pan_signal_gives_a_new_binary` (real build).
@@ -227,7 +227,7 @@ These were the latest releases on 2026-12-08.
 - I did not do a manual `esptool` flash. No ESP32 board was confirmed available, and it is optional. With a board connected, the command for the stored app image on a board that already has a bootloader is: `esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 write_flash 0x10000 <var/artefacts/...bin>`. A blank board needs the other three files above.
 
 ## Deviations from the task
-- **`tests.json` stays fresh when a pin moves** (Decision 8). The other three firmware artefacts become stale, as required. I read "marks the firmware artefacts stale" in the light of the per-artefact inputs the task asks for: the host tests genuinely do not use `pins.h`. If all four should go stale, `tests.json` can declare all inputs (a one-line change).
+- **`tests.json` stays fresh when a pin moves** (Decision 8). The thinker confirmed this is the correct provenance: the host tests do not use `pins.h`. So "marks the firmware artefacts stale" holds for the artefacts made from the pin, which are the binary, the sources and the build log.
 - **A pack interface change in core** (Decision 1): `artefacts` may return findings. It is not an entity type change, and it is needed so build and test failures can be findings and not exceptions.
 - **R3's range requirements changed form**, from "at least 180°" to explicit 0 to 180° and 0 to 90° ranges with a subject (Decision 4), so the clamp can follow the model.
 - **`electrical.i2c_controller` was removed** (Decision 3).
@@ -241,8 +241,8 @@ These were the latest releases on 2026-12-08.
 - Local: Docker Engine 29.10.1, uv 0.13.13.
 
 ## Open issues and questions for the thinker
-1. Accept "`artefacts` may return findings" as part of the generator interface (ADR, together with TASK-0004's `artefacts(inputs, result)`)?
-2. Should `tests.json` go stale on pin moves (all inputs), or keep the narrower provenance (Decision 8)?
+1. Accept "`artefacts` may return findings" as part of the generator interface (ADR, together with TASK-0004's `artefacts(inputs, result)`)? **Answered:** accepted as ADR-0008 (Thinker follow-up 1).
+2. Should `tests.json` go stale on pin moves (all inputs), or keep the narrower provenance (Decision 8)? **Answered:** keep it fresh (Thinker follow-up 2).
 3. Net member roles (SDA and SCL) are net parameters holding port IDs (friction 4). Should the model get typed member roles (a core entity change, so an ADR)?
 4. How should a requirement on a range of commanded values be expressed (friction 2): a subject without a parameter, or a port property such as `signal_range` on the servo's PWM input?
 5. The image is 7.4 GB, almost all of it toolchains. Is that acceptable for deployment? Should jobs share a read-only build cache of the compiled framework, which would take about 13 s down to a few seconds, at the cost of sandbox complexity?

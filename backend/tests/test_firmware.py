@@ -24,6 +24,7 @@ from fixtures.generation import artefacts
 from fixtures.wiring import PAN_SIGNAL, apply_update, move_wire
 from vibecreate.core.jobs.runner import FakeJobRunner
 from vibecreate.core.model.changes import ChangeSet, apply_change_set
+from vibecreate.core.model.dependencies import is_artefact_stale
 from vibecreate.core.model.nodes import Component, Requirement
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.registry import PackRegistry
@@ -322,6 +323,30 @@ def test_moving_the_pan_signal_changes_pins_h_and_the_artefacts(
     assert stale(after) == set()
     for key in ("cmp_firmware/firmware.bin", "cmp_firmware/source.tar.gz"):
         assert sha(after, key) != sha(before, key), key
+
+
+def test_moving_a_pin_leaves_the_test_results_fresh(
+    r3: ProjectVersion, registry: PackRegistry, store: LocalArtefactStore
+) -> None:
+    """The host tests never use pins.h, so their results are not made from the pins."""
+    version = generated(r3, registry, store)
+    results = artefacts(version)["cmp_firmware/tests.json"]
+    made_from = {
+        e.target for e in version.edges if e.source == results.id and e.type == "generated_from"
+    }
+
+    moved = move_wire(version, registry, PAN_SIGNAL, "prt_mcu_gpio_25").version
+    assert moved is not None
+
+    assert made_from == {
+        "cmp_firmware",
+        "cmp_servo_pan",
+        "cmp_servo_tilt",
+        "req_pan_range",
+        "req_tilt_range",
+    }
+    assert not is_artefact_stale(moved, results.id)
+    assert is_artefact_stale(moved, artefacts(moved)["cmp_firmware/firmware.bin"].id)
 
 
 def test_changing_the_pan_range_changes_limits_h_and_the_test(
