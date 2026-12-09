@@ -53,7 +53,7 @@ The model now drives compiled, host-tested ESP32 firmware for R3 (two servos) an
   - The task file is committed.
 
 ## Decisions made
-1. **The generator's `artefacts` step may return findings** (`list[ArtefactDraft] | list[Finding]`), as `read` already could. The job exits 0 when a compile or a test fails and reports the outcome in `result.json`. The pack then turns it into `firmware.build_failed` or `firmware.tests_failed`, never an exception. Without this, a failure could only be the generic `generator.job_failed`. This changes the pack interface, not core entity types. **ADR candidate.**
+1. **The generator's `artefacts` step may return findings** (`list[ArtefactDraft] | list[Finding]`), as `read` already could. The job exits 0 when a compile or a test fails and reports the outcome in `result.json`. The pack then turns it into `firmware.build_failed` or `firmware.tests_failed`, never an exception. Without this, a failure could only be the generic `generator.job_failed`. This changes the pack interface, not core entity types. **Accepted as ADR-0008.**
 2. **A GPIO port has no direction.** Its use comes from what it is wired to:
    - wired to a `pwm_input`, it drives PWM;
    - wired to a `digital_input`, it drives a digital output;

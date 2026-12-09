@@ -1,7 +1,7 @@
 # Capability pack interface
 
 Status: draft v0.4 (TASK-0005: findings from a generator's artefacts step). Finalised in
-Phase 1. Decisions: ADR-0006, ADR-0007.
+Phase 1. Decisions: ADR-0006, ADR-0007, ADR-0008.
 
 A capability pack is a Python package under `src/vibecreate/packs/<name>/` that
 registers its capabilities through one function:
@@ -58,6 +58,16 @@ returned (anything else is `generator.bad_draft`), or `None` for all of it. Decl
 inputs per file keeps one part's files fresh when only another part changes. It never applies the change set. Failures are
 findings (`generator.*`, `pack.rule_failed` for a generator part that raised, or the
 generator's own findings from `artefacts`).
+
+### Job outcome versus job failure (ADR-0008)
+
+A job exits 0 when it ran to completion, even if its work failed, and reports the outcome
+in its own output (the firmware job writes `result.json`). The generator's `artefacts`
+part reads that outcome and returns findings in the pack's terms (for example
+`firmware.build_failed` with a log excerpt) instead of drafts. If it returns any finding,
+`run_generator` returns those findings, stores nothing and builds no change set. A
+non-zero exit, a timeout or rejected output mean the job itself could not run:
+`generator.job_failed`, `generator.timed_out`, `generator.output_rejected`.
 
 - Artefact IDs are stable: `art_<generator>__<node>__<file>` (non-alphanumerics become
   `_`), so regenerating updates the same nodes. Only edges whose `input_version` changed
