@@ -200,13 +200,37 @@ class Connection(NodeBase):
     connection_type: str
 
 
+class NetMember(BaseModel):
+    """One port on a net and, if the net type declares roles, the role it plays there.
+
+    Role names are local to the net type and registered with it (ADR-0009).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    port_id: str
+    role: str | None = None
+
+
 class Net(NodeBase):
     """A typed link between two or more ports, such as a bus or a power rail."""
 
     type: Literal["net"] = "net"
     net_type: str
-    members: tuple[str, ...] = Field(min_length=2)
-    """Port IDs."""
+    members: tuple[NetMember, ...] = Field(min_length=2)
+
+    @property
+    def port_ids(self) -> tuple[str, ...]:
+        """The member port IDs, in member order."""
+        return tuple(m.port_id for m in self.members)
+
+    def ports_with_role(self, role: str) -> tuple[str, ...]:
+        """The IDs of the member ports that play ``role``, in member order."""
+        return tuple(m.port_id for m in self.members if m.role == role)
+
+    def role_of(self, port_id: str) -> str | None:
+        """The role of member port ``port_id`` (None if it has none or is not a member)."""
+        return next((m.role for m in self.members if m.port_id == port_id), None)
 
 
 class Constraint(NodeBase):

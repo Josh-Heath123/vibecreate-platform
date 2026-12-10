@@ -16,6 +16,7 @@ from vibecreate.core.model.edges import Edge, EdgeType
 from vibecreate.core.model.nodes import (
     Connection,
     Net,
+    NetMember,
     Node,
     Parameter,
     Parameters,
@@ -59,10 +60,21 @@ def connection(port_a: str, port_b: str, connection_type: str, name: str = "") -
     )
 
 
-def net(net_id: str, net_type: str, *members: str, name: str = "") -> Net:
-    """Return a net of the given member ports."""
+def members(*port_ids: str, **roles: str) -> tuple[NetMember, ...]:
+    """Return net members for ``port_ids`` without roles, then ``role=port_id`` pairs."""
+    return (
+        *(NetMember(port_id=p) for p in port_ids),
+        *(NetMember(port_id=p, role=r) for r, p in roles.items()),
+    )
+
+
+def net(net_id: str, net_type: str, *members: str | NetMember, name: str = "") -> Net:
+    """Return a net of the given member ports (a port ID is a member without a role)."""
     return Net(
-        id=net_id, name=name or net_id.removeprefix("net_"), net_type=net_type, members=members
+        id=net_id,
+        name=name or net_id.removeprefix("net_"),
+        net_type=net_type,
+        members=tuple(NetMember(port_id=m) if isinstance(m, str) else m for m in members),
     )
 
 

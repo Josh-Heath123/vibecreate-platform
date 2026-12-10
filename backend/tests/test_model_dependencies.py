@@ -5,6 +5,7 @@ from fixtures.builders import (
     apply_all,
     connection,
     edge,
+    members,
     params,
     port,
     q,
@@ -186,7 +187,7 @@ def test_coupled_nets_cross_to_every_other_member() -> None:
         comp("cmp_a", "prt_a"),
         comp("cmp_b", "prt_b"),
         comp("cmp_c", "prt_c"),
-        Net(id="net_bus", name="bus", net_type="bus", members=("prt_a", "prt_b", "prt_c")),
+        Net(id="net_bus", name="bus", net_type="bus", members=members("prt_a", "prt_b", "prt_c")),
     )
 
     result = impact(v, [NodeChange("cmp_a", frozenset({"size"}))], walk_registry())

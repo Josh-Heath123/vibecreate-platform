@@ -1,5 +1,6 @@
 import pytest
 
+from fixtures.builders import members
 from vibecreate.core.model.edges import Edge
 from vibecreate.core.model.nodes import (
     Comparison,
@@ -345,7 +346,7 @@ def test_coupled_links_warn_about_ports_without_the_coupled_property(
             Port(id="prt_l2", name="l", port_type="data.link"),
         ),
         Connection(id="con_ab", name="ab", port_a="prt_a", port_b="prt_b", connection_type="press"),
-        Net(id="net_r", name="r", net_type="ring", members=("prt_l1", "prt_l2")),
+        Net(id="net_r", name="r", net_type="ring", members=members("prt_l1", "prt_l2")),
     )
 
     findings = validate(v, small_registry)

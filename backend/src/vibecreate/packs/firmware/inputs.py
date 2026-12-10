@@ -374,7 +374,7 @@ def _buses(r: _Reader, mcu: Component) -> tuple[I2cBus, ...]:
     gpio_ports = {p.id: p for p in mcu.ports if _gpio(p) is not None}
     buses: list[I2cBus] = []
     for net in r.version.nets():
-        if net.net_type != I2C_BUS or not set(net.members) & gpio_ports.keys():
+        if net.net_type != I2C_BUS or not set(net.port_ids) & gpio_ports.keys():
             continue
         devices = _devices(r, net, owners)
         if not devices:
@@ -398,7 +398,7 @@ def _line(r: _Reader, net: Net, name: str, gpio_ports: dict[str, Port]) -> int |
     port = (
         gpio_ports.get(parameter.value) if parameter and isinstance(parameter.value, str) else None
     )
-    if port is None or port.id not in net.members:
+    if port is None or port.id not in net.port_ids:
         r.fail("firmware.i2c_pins_missing", f"{net.id} has no {name!r} GPIO member", net.id)
         return None
     if _flag(port, "input_only"):
@@ -414,7 +414,7 @@ def _line(r: _Reader, net: Net, name: str, gpio_ports: dict[str, Port]) -> int |
 
 def _devices(r: _Reader, net: Net, owners: dict[str, Component]) -> tuple[I2cDevice, ...]:
     devices: list[I2cDevice] = []
-    for port_id in net.members:
+    for port_id in net.port_ids:
         owner = owners.get(port_id)
         port = owner.port(port_id) if owner else None
         if owner is None or port is None or port.port_type != I2C_TARGET:

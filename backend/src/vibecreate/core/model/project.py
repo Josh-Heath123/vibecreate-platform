@@ -27,7 +27,8 @@ from vibecreate.core.model.units import Quantity, check_dimension, same_dimensio
 from vibecreate.core.packs.registry import (
     ConnectionContext,
     NetContext,
-    NetMember,
+    NetPort,
+    NetTypeSpec,
     PackRegistry,
     PropertySpec,
     ValidatorContext,
@@ -94,9 +95,10 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
     parameters/properties against the registered specs; connections (ports exist,
     registered connection type, domains, ``max_connections``, then compatibility rules);
     nets (registered type, members exist and are allowed, a port in at most one net,
-    then the net validator); requirements; and finally model-level validators. A port on
-    a coupled connection or net that lacks a coupled property gets a
-    ``connection.coupled_property_missing`` warning.
+    member roles, then the net validator, which runs only if all of that passed);
+    requirements; and finally model-level validators. A port on a coupled connection or
+    net that lacks a coupled property gets a ``connection.coupled_property_missing``
+    warning.
 
     Pack rules and validators only see ports that passed their own checks. A rule that
     raises becomes a ``pack.rule_failed`` error, unless the registry is strict.
@@ -477,8 +479,8 @@ def _check_nets(
                 )
             )
         valid = type_spec is not None
-        members: list[NetMember] = []
-        for port_id, count in Counter(net.members).items():
+        members: list[NetPort] = []
+        for port_id, count in Counter(net.port_ids).items():
             if count > 1:
                 findings.append(
                     error(
@@ -518,8 +520,14 @@ def _check_nets(
             if port_spec is None or port_id in invalid_ports:
                 valid = False
             else:
-                members.append(NetMember(port=port, component=owner, spec=port_spec))
+                members.append(
+                    NetPort(port=port, component=owner, spec=port_spec, role=net.role_of(port_id))
+                )
         if type_spec is not None:
+            role_findings = _check_net_roles(net, type_spec, ports)
+            if role_findings:
+                valid = False
+            findings += role_findings
             for member in members:
                 findings += _missing_coupled_properties(
                     net.id, type_spec.coupled_properties, member.port, member.component
@@ -548,6 +556,78 @@ def _check_nets(
                     port_ids=(port_id,),
                 )
             )
+    return findings
+
+
+def _check_net_roles(net: Net, type_spec: NetTypeSpec, ports: Mapping[str, Port]) -> list[Finding]:
+    """Check member roles against the net type's declared roles (ADR-0009 decision 3)."""
+    findings: list[Finding] = []
+    roles = type_spec.roles
+    first = {m.port_id: m for m in reversed(net.members)}  # first entry of each port wins
+    members = [first[p] for p in dict.fromkeys(net.port_ids)]
+    if not roles:
+        given = [m.port_id for m in members if m.role is not None]
+        if given:
+            findings.append(
+                error(
+                    "net.role_not_allowed",
+                    f"net {net.id}: a {net.net_type} net has no roles, but member(s) "
+                    f"{given} have one",
+                    net.id,
+                    port_ids=given,
+                )
+            )
+        return findings
+    missing = [m.port_id for m in members if m.role is None]
+    if missing:
+        findings.append(
+            error(
+                "net.role_missing",
+                f"net {net.id}: member(s) {missing} need a role, one of {sorted(roles)}",
+                net.id,
+                port_ids=missing,
+            )
+        )
+    unknown = [m for m in members if m.role is not None and m.role not in roles]
+    for member in unknown:
+        findings.append(
+            error(
+                "net.role_unknown",
+                f"net {net.id}: role {member.role!r} of {member.port_id} is not a role of "
+                f"{net.net_type} (roles: {sorted(roles)})",
+                net.id,
+                port_ids=(member.port_id,),
+            )
+        )
+    for member in members:
+        spec = roles.get(member.role or "")
+        port = ports.get(member.port_id)
+        if spec is None or spec.port_types is None or port is None:
+            continue
+        if port.port_type not in spec.port_types:
+            findings.append(
+                error(
+                    "net.role_port_type",
+                    f"net {net.id}: port {member.port_id} of type {port.port_type} may not "
+                    f"be {member.role!r} (allowed: {sorted(spec.port_types)})",
+                    net.id,
+                    port_ids=(member.port_id,),
+                )
+            )
+    for name, spec in roles.items():
+        with_role = [m.port_id for m in members if m.role == name]
+        count = len(with_role)
+        if count >= spec.min_members and (spec.max_members is None or count <= spec.max_members):
+            continue
+        allowed = f"{spec.min_members}..{'' if spec.max_members is None else spec.max_members}"
+        findings.append(
+            error(
+                "net.role_count",
+                f"net {net.id}: role {name!r} has {count} member(s), allowed {allowed}",
+                net.id,
+                port_ids=with_role,
+            )
+        )
     return findings
 
 

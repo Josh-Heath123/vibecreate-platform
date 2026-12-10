@@ -121,12 +121,50 @@ class ConnectionTypeSpec(_LinkTypeSpec):
     domains: frozenset[Domain] = Field(min_length=1)
 
 
+class NetRoleSpec(BaseModel):
+    """A role a member port can play on a net of one type (ADR-0009).
+
+    ``port_types``, when set, limits the role to those port types (a subset of the net
+    type's ``member_port_types``). A net must have ``min_members`` to ``max_members``
+    (None: no limit) members with this role. Both rules are checked when the net type
+    is registered.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    port_types: frozenset[str] | None = None
+    min_members: int = Field(default=0, ge=0)
+    max_members: int | None = Field(default=None, ge=0)
+    description: str = ""
+
+
 class NetTypeSpec(_LinkTypeSpec):
-    """A registered net type: which port types may be members, propagation, validator."""
+    """A registered net type: member port types, member roles, propagation, validator.
+
+    With ``roles``, every member must play one of them; without, no member may have one.
+    """
 
     net_type: str
     member_port_types: frozenset[str] = Field(min_length=1)
+    roles: FrozenDict[str, NetRoleSpec] = FrozenDict()
     validator: NetValidator | None = None
+
+    @model_validator(mode="after")
+    def _check_roles(self) -> Self:
+        for name, role in self.roles.items():
+            if not name:
+                raise ValueError("a role name must not be empty")
+            outside = sorted((role.port_types or frozenset()) - self.member_port_types)
+            if outside:
+                raise ValueError(
+                    f"role {name!r} allows port types {outside}, which are not member port types"
+                )
+            if role.max_members is not None and role.min_members > role.max_members:
+                raise ValueError(
+                    f"role {name!r}: min_members {role.min_members} is greater than "
+                    f"max_members {role.max_members}"
+                )
+        return self
 
 
 @dataclass(frozen=True)
@@ -145,22 +183,36 @@ class ConnectionContext:
 
 
 @dataclass(frozen=True)
-class NetMember:
-    """One member of a net: the port, the component that owns it and its port type."""
+class NetPort:
+    """One member of a net as a validator sees it: the port, the component that owns it,
+    its port type and its role on the net (None on a net type without roles)."""
 
     port: Port
     component: Component
     spec: PortTypeSpec
+    role: str | None = None
 
 
 @dataclass(frozen=True)
 class NetContext:
-    """What a net validator sees: the net, its type and its members in member order."""
+    """What a net validator sees: the net, its type and its members in member order.
+
+    The validator runs only when every member passed the core checks, roles included,
+    so each member's role is one the net type declares.
+    """
 
     version: ProjectVersion
     net: Net
     net_type: NetTypeSpec
-    members: tuple[NetMember, ...]
+    members: tuple[NetPort, ...]
+
+    def members_with_role(self, role: str) -> tuple[NetPort, ...]:
+        """The members that play ``role``, in member order."""
+        return tuple(m for m in self.members if m.role == role)
+
+    def role_of(self, port_id: str) -> str | None:
+        """The role of member port ``port_id``, or None."""
+        return next((m.role for m in self.members if m.port.id == port_id), None)
 
 
 @dataclass(frozen=True)
@@ -347,8 +399,13 @@ class PackRegistrar:
         coupled_properties: Iterable[str] = (),
         validator: NetValidator | None = None,
         description: str = "",
+        roles: Mapping[str, NetRoleSpec] | None = None,
     ) -> None:
-        """Register a net type, the port types its members may have and its validator."""
+        """Register a net type: its member port types, member roles and validator.
+
+        Raises :class:`RegistryError` if a role's ``port_types`` are not member port
+        types, or its ``min_members`` is greater than its ``max_members``.
+        """
         _require_new(name, self._registry._net_types, "net type")
         self._registry._net_types[name] = _build(
             NetTypeSpec,
@@ -357,6 +414,7 @@ class PackRegistrar:
             member_port_types=frozenset(member_port_types),
             propagation=propagation,
             coupled_properties=frozenset(coupled_properties),
+            roles=FrozenDict(roles or {}),
             validator=validator,
             description=description,
         )

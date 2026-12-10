@@ -10,7 +10,7 @@ import pytest
 from fixtures import fixture_pack
 from fixtures.builders import connection, params, port
 from fixtures.wiring import PAN_SIGNAL, apply_update, move_wire, net
-from vibecreate.core.model.nodes import Component, Parameter
+from vibecreate.core.model.nodes import Component, NetMember, Parameter
 from vibecreate.core.model.project import ProjectVersion, validate
 from vibecreate.core.packs.registry import PackRegistry
 from vibecreate.packs import electronics, fdm, firmware, mechanical
@@ -231,7 +231,10 @@ def test_i2c_bus_needs_sda_and_scl(r2: ProjectVersion, registry: PackRegistry) -
 
 def test_i2c_lines_need_output_capable_pins(r2: ProjectVersion, registry: PackRegistry) -> None:
     bus = net(r2, "net_i2c")
-    members = tuple("prt_mcu_gpio_34" if m == "prt_mcu_gpio_22" else m for m in bus.members)
+    members = tuple(
+        NetMember(port_id="prt_mcu_gpio_34") if m.port_id == "prt_mcu_gpio_22" else m
+        for m in bus.members
+    )
     on_input_only = bus.model_copy(
         update={
             "members": members,
@@ -248,7 +251,7 @@ def test_i2c_lines_need_output_capable_pins(r2: ProjectVersion, registry: PackRe
 
 def test_i2c_bus_rejects_other_gpio_members(r2: ProjectVersion, registry: PackRegistry) -> None:
     bus = net(r2, "net_i2c")
-    extra = bus.model_copy(update={"members": (*bus.members, "prt_mcu_gpio_23")})
+    extra = bus.model_copy(update={"members": (*bus.members, NetMember(port_id="prt_mcu_gpio_23"))})
     same = bus.model_copy(
         update={"parameters": params(sda="prt_mcu_gpio_21", scl="prt_mcu_gpio_21")}
     )
