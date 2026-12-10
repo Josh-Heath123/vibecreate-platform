@@ -388,13 +388,16 @@ def _buses(r: _Reader, mcu: Component) -> tuple[I2cBus, ...]:
 
 
 def _line(r: _Reader, net: Net, name: str, gpio_ports: dict[str, Port]) -> int | None:
-    parameter = net.parameters.get(name)
-    port = (
-        gpio_ports.get(parameter.value) if parameter and isinstance(parameter.value, str) else None
-    )
-    if port is None or port.id not in net.port_ids:
-        r.fail("firmware.i2c_pins_missing", f"{net.id} has no {name!r} GPIO member", net.id)
+    """The GPIO number of the one MCU member with role ``name`` (``sda`` or ``scl``)."""
+    ports = [gpio_ports[p] for p in net.ports_with_role(name) if p in gpio_ports]
+    if len(ports) != 1:
+        r.fail(
+            "firmware.i2c_pins_missing",
+            f"{net.id} needs exactly one MCU GPIO member with role {name!r} (found {len(ports)})",
+            net.id,
+        )
         return None
+    port = ports[0]
     if _flag(port, "input_only"):
         r.fail(
             "firmware.pin_not_output",

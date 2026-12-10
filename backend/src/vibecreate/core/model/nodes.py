@@ -25,7 +25,7 @@ Comparison = Literal["lt", "le", "eq", "ge", "gt"]
 
 
 class QuantityRange(BaseModel):
-    """A closed range of quantities, ``min..max``: for example a servo's commanded travel.
+    """A closed range of quantities, ``min..max``: for example a commanded travel.
 
     Both bounds are required. They must have the same dimension and ``min <= max``
     (compared through pint); a range that breaks this still parses, so that validation

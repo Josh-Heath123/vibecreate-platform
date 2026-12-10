@@ -560,15 +560,18 @@ def test_rejects_a_port_in_two_nets(r2: ProjectVersion, registry: PackRegistry) 
         id="net_i2c_2",
         name="second bus",
         net_type="electrical.i2c_bus",
-        members=members("prt_sensor_i2c", "prt_rtc_i2c"),
+        members=(
+            NetMember(port_id="prt_sensor_i2c", role="target"),
+            NetMember(port_id="prt_rtc_i2c", role="target"),
+        ),
     )
 
     findings = rejected(r2, change(AddNode(node=second_bus, reason="split bus")), registry)
 
     assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
-        # The electronics pack's bus validator: the second bus has no SDA and SCL pins.
-        ("electronics.i2c_pins_missing", ("net_i2c_2",), ()),
-        ("electronics.i2c_pins_missing", ("net_i2c_2",), ()),
+        # The electronics pack's bus roles: the second bus has no SDA and SCL pins.
+        ("net.role_count", ("net_i2c_2",), ()),
+        ("net.role_count", ("net_i2c_2",), ()),
         ("port.multiple_nets", ("cmp_sensor", "net_i2c", "net_i2c_2"), ("prt_sensor_i2c",)),
         ("port.multiple_nets", ("cmp_rtc", "net_i2c", "net_i2c_2"), ("prt_rtc_i2c",)),
     ]
@@ -589,6 +592,10 @@ def test_rejects_a_port_type_that_is_not_a_net_member_type(
     assert [(f.code, f.port_ids) for f in findings] == [
         ("net.member_type_not_allowed", ("prt_mcu_spi",)),
         ("net.member_type_not_allowed", ("prt_display_bezel",)),
+        # An I2C bus declares roles, so its members need them, and it needs SDA and SCL.
+        ("net.role_missing", ("prt_mcu_spi", "prt_display_bezel")),
+        ("net.role_count", ()),
+        ("net.role_count", ()),
     ]
 
 
