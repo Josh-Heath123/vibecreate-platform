@@ -19,13 +19,13 @@ from fixtures.fake_firmware import (
     sources,
     tampered_archive,
 )
-from fixtures.firmware import generate, set_pan_range, sha, stale
+from fixtures.firmware import generate, set_pan_range, set_pan_requirement, sha, stale
 from fixtures.generation import artefacts
 from fixtures.wiring import PAN_SIGNAL, apply_update, move_wire
 from vibecreate.core.jobs.runner import FakeJobRunner
 from vibecreate.core.model.changes import ChangeSet, apply_change_set
 from vibecreate.core.model.dependencies import is_artefact_stale
-from vibecreate.core.model.nodes import Component, Requirement
+from vibecreate.core.model.nodes import Component, Parameters, Requirement
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.registry import PackRegistry
 from vibecreate.core.storage import LocalArtefactStore
@@ -95,17 +95,13 @@ def test_reads_r3(r3: ProjectVersion) -> None:
         "cmp_servo_tilt",
         "con_mcu_gpio_18__servo_pan_signal",
         "con_mcu_gpio_19__servo_tilt_signal",
-        "req_pan_range",
-        "req_tilt_range",
     }
-    # The host tests use names and limits, not pins.
-    assert inputs.tests_read == {
-        "cmp_firmware",
-        "cmp_servo_pan",
-        "cmp_servo_tilt",
-        "req_pan_range",
-        "req_tilt_range",
-    }
+    # The host tests use names and commanded ranges, not pins.
+    assert inputs.tests_read == {"cmp_firmware", "cmp_servo_pan", "cmp_servo_tilt"}
+    assert [s.range_port_id for s in inputs.servos] == [
+        "prt_servo_pan_signal",
+        "prt_servo_tilt_signal",
+    ]
 
 
 def test_reads_r2(r2: ProjectVersion) -> None:
@@ -132,7 +128,7 @@ def test_command_names_come_from_component_names() -> None:
     assert command_name("Temperature and humidity sensor") == "temperature_and_humidity_sensor"
 
 
-def test_without_a_range_requirement_a_servo_gets_full_travel(
+def test_the_servo_range_comes_from_the_command_range_not_the_requirement(
     r3: ProjectVersion, registry: PackRegistry
 ) -> None:
     requirement = r3.node("req_tilt_range")
@@ -142,10 +138,39 @@ def test_without_a_range_requirement_a_servo_gets_full_travel(
 
     tilt = read(unbound).servos[1]
 
-    assert (tilt.min_deg, tilt.max_deg, tilt.requirement_ids) == (0, 180, ())
+    assert (tilt.min_deg, tilt.max_deg, tilt.rest_deg) == (0, 90, 45)
 
 
-def test_an_empty_range_is_a_finding(r3: ProjectVersion, registry: PackRegistry) -> None:
+def test_a_servo_input_without_a_command_range_is_a_finding(
+    r3: ProjectVersion, registry: PackRegistry
+) -> None:
+    servo = r3.node("cmp_servo_tilt")
+    assert isinstance(servo, Component)
+    ports = tuple(
+        p.model_copy(update={"properties": Parameters({
+            k: v for k, v in p.properties.items() if k != "command_range"})})
+        for p in servo.ports
+    )  # fmt: skip
+    without = r3.model_copy(
+        update={
+            "nodes": tuple(
+                servo.model_copy(update={"ports": ports}) if n.id == servo.id else n
+                for n in r3.nodes
+            )
+        }
+    )
+
+    findings = firmware_inputs(without, "cmp_firmware", TEMPLATES)
+
+    assert isinstance(findings, list)
+    assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
+        ("firmware.input_missing", ("cmp_servo_tilt",), ("prt_servo_tilt_signal",))
+    ]
+
+
+def test_a_command_range_outside_the_servo_travel_is_a_finding(
+    r3: ProjectVersion, registry: PackRegistry
+) -> None:
     version = set_pan_range(r3, registry, 200, 250).version
     assert version is not None  # requirement.unmet is a warning
 
@@ -338,13 +363,7 @@ def test_moving_a_pin_leaves_the_test_results_fresh(
     moved = move_wire(version, registry, PAN_SIGNAL, "prt_mcu_gpio_25").version
     assert moved is not None
 
-    assert made_from == {
-        "cmp_firmware",
-        "cmp_servo_pan",
-        "cmp_servo_tilt",
-        "req_pan_range",
-        "req_tilt_range",
-    }
+    assert made_from == {"cmp_firmware", "cmp_servo_pan", "cmp_servo_tilt"}
     assert not is_artefact_stale(moved, results.id)
     assert is_artefact_stale(moved, artefacts(moved)["cmp_firmware/firmware.bin"].id)
 
@@ -365,7 +384,30 @@ def test_changing_the_pan_range_changes_limits_h_and_the_test(
     assert "TEST_ASSERT_EQUAL_INT(150, control::clamp(cmd.value, LIMIT_PAN_MIN_DEG" in test
     assert "TEST_ASSERT_EQUAL_INT(30, control::clamp(0, LIMIT_PAN_MIN_DEG" in test
     assert "RUN_TEST(test_pan_is_clamped_to_30_150);" in test
-    assert "cmp_firmware/tests.json" in stale(narrowed)
+    assert stale(narrowed) == {
+        "cmp_firmware/firmware.bin",
+        "cmp_firmware/source.tar.gz",
+        "cmp_firmware/build.log",
+        "cmp_firmware/tests.json",
+    }
+
+
+def test_changing_only_the_requirement_changes_no_generated_file(
+    r3: ProjectVersion, registry: PackRegistry, store: LocalArtefactStore
+) -> None:
+    before = generated(r3, registry, store)
+
+    result = set_pan_requirement(before, registry, 30, 150)
+    assert result.version is not None
+
+    assert [(f.severity, f.code, f.port_ids) for f in result.findings] == [
+        ("warning", "requirement.unmet", ("prt_servo_pan_signal",))
+    ]
+    assert stale(result.version) == set()
+    after = generated(result.version, registry, store)
+    key = "cmp_firmware/source.tar.gz"
+    assert sha(after, key) == sha(before, key)
+    assert files(result.version) == files(before)
 
 
 def test_generating_twice_gives_the_same_source_archive(

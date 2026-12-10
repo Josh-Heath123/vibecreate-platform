@@ -77,9 +77,11 @@ def limits_h(inputs: FirmwareInputs) -> str:
         "",
     ]
     for servo in inputs.servos:
-        source = ", ".join(servo.requirement_ids) or "no requirement: full servo travel"
         name = _macro(servo.name)
-        lines.append(f"// {servo.component_id} range from {source}")
+        lines.append(
+            f"// {servo.component_id} range from {servo.range_port_id}.command_range; "
+            "rest is its middle"
+        )
         lines.append(f"#define LIMIT_{name}_MIN_DEG {servo.min_deg}")
         lines.append(f"#define LIMIT_{name}_MAX_DEG {servo.max_deg}")
         lines.append(f"#define LIMIT_{name}_REST_DEG {servo.rest_deg}")

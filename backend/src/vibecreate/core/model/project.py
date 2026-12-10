@@ -19,6 +19,7 @@ from vibecreate.core.model.nodes import (
     Parameter,
     Port,
     Process,
+    QuantityRange,
     RangeTarget,
     Requirement,
     ValueTarget,
@@ -119,6 +120,7 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
                     node.id,
                 )
             )
+    findings += _check_ranges(version)
     findings += _check_connections(version, registry, invalid_ports)
     findings += _check_nets(version, registry, invalid_ports)
     for node in version.nodes:
@@ -224,6 +226,30 @@ def _check_edges(edges: Iterable[Edge], nodes: Mapping[str, Node]) -> list[Findi
     return findings
 
 
+def _check_ranges(version: ProjectVersion) -> list[Finding]:
+    """Report every range-valued parameter or port property that is not a valid range."""
+    findings: list[Finding] = []
+    for node in version.nodes:
+        values: list[tuple[Mapping[str, Parameter], str, tuple[str, ...]]]
+        values = [(node.parameters, "", ())]
+        if isinstance(node, Component):
+            values += [(p.properties, f"{p.id}.", (p.id,)) for p in node.ports]
+        for parameters, where, port_ids in values:
+            for name, parameter in parameters.items():
+                value = parameter.value
+                problem = value.problem() if isinstance(value, QuantityRange) else None
+                if problem is not None:
+                    findings.append(
+                        error(
+                            "parameter.range_invalid",
+                            f"{node.id}.{where}{name}: {problem}",
+                            node.id,
+                            port_ids=port_ids,
+                        )
+                    )
+    return findings
+
+
 def _check_component(
     component: Component, registry: PackRegistry, invalid_ports: set[str]
 ) -> list[Finding]:
@@ -298,11 +324,7 @@ def _check_values(
                     port_ids=port_ids,
                 )
             )
-        elif (
-            isinstance(value, Quantity)
-            and spec.dimension is not None
-            and not check_dimension(value, spec.dimension)
-        ):
+        elif spec.dimension is not None and not _has_dimension(value, spec.dimension):
             findings.append(
                 error(
                     f"{prefix}.value_dimension",
@@ -323,9 +345,23 @@ def _check_values(
     return findings
 
 
+def _has_dimension(value: object, dimension: str) -> bool:
+    """A quantity, or both bounds of a valid range, have ``dimension``."""
+    if isinstance(value, Quantity):
+        return check_dimension(value, dimension)
+    if isinstance(value, QuantityRange):
+        # An invalid range is reported once, as parameter.range_invalid.
+        return value.problem() is not None or (
+            check_dimension(value.min, dimension) and check_dimension(value.max, dimension)
+        )
+    return True
+
+
 def _has_kind(value: object, spec: PropertySpec) -> bool:
     if spec.kind == "quantity":
         return isinstance(value, Quantity)
+    if spec.kind == "range":
+        return isinstance(value, QuantityRange)
     if spec.kind == "boolean":
         return isinstance(value, bool)
     if spec.kind == "number":
@@ -709,6 +745,8 @@ def _check_requirement(requirement: Requirement, nodes: Mapping[str, Node]) -> l
     if requirement.target is None:
         return []
     value = parameter.value
+    if isinstance(value, QuantityRange):
+        return _check_range_requirement(requirement, value, ids, port_ids)
     if isinstance(value, bool) or not isinstance(value, Quantity | int | float):
         return [
             error(
@@ -741,6 +779,65 @@ def _check_requirement(requirement: Requirement, nodes: Mapping[str, Node]) -> l
             port_ids=port_ids,
         )
     ]
+
+
+def _check_range_requirement(
+    requirement: Requirement,
+    subject_range: QuantityRange,
+    ids: tuple[str, ...],
+    port_ids: tuple[str, ...],
+) -> list[Finding]:
+    """Evaluate a requirement whose subject is a range (ADR-0011 decision 3)."""
+    req_id, subject, target = requirement.id, requirement.subject, requirement.target
+    assert target is not None
+    if subject_range.problem() is not None:
+        return [
+            info(
+                "requirement.unevaluable",
+                f"requirement {req_id}: {subject} is not a valid range",
+                *ids,
+                port_ids=port_ids,
+            )
+        ]
+    bounds = [target.value] if isinstance(target, ValueTarget) else [target.min, target.max]
+    if not all(same_dimension(subject_range.min, b) for b in bounds if b is not None):
+        return [
+            error(
+                "requirement.dimension_mismatch",
+                f"requirement {req_id}: {subject} is {subject_range}, which cannot be "
+                f"compared with {target}",
+                *ids,
+                port_ids=port_ids,
+            )
+        ]
+    if _range_meets(subject_range, target):
+        return []
+    return [
+        warning(
+            "requirement.unmet",
+            f"requirement {req_id}: {subject} is {subject_range}, target {target}",
+            *ids,
+            port_ids=port_ids,
+        )
+    ]
+
+
+def _range_meets(subject: QuantityRange, target: ValueTarget | RangeTarget) -> bool:
+    """A range target must contain the subject range; ``lt``/``le`` compare its max,
+    ``gt``/``ge`` its min, and ``eq`` needs both bounds equal to the target."""
+    if isinstance(target, RangeTarget):
+        return (
+            target.min is None
+            or _meets(subject.min, ValueTarget(value=target.min, comparison="ge"))
+        ) and (
+            target.max is None
+            or _meets(subject.max, ValueTarget(value=target.max, comparison="le"))
+        )
+    if target.comparison in ("lt", "le"):
+        return _meets(subject.max, target)
+    if target.comparison in ("gt", "ge"):
+        return _meets(subject.min, target)
+    return _meets(subject.min, target) and _meets(subject.max, target)
 
 
 def _meets(quantity: Quantity, target: ValueTarget | RangeTarget) -> bool:

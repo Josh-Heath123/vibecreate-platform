@@ -417,7 +417,7 @@ def upgrade_pan_servo(r3: ProjectVersion) -> ChangeSet:
     upgraded = servo.model_copy(
         update={
             "name": "Pan servo (metal gear)",
-            "parameters": params(stall_torque=q(0.4, "N*m"), rest_angle=q(90, "degree")),
+            "parameters": params(stall_torque=q(0.4, "N*m")),
         }
     )
     torque_test = TestNode(
@@ -951,9 +951,7 @@ def test_diff_covers_fields_parameters_ports_and_edges(r3: ProjectVersion) -> No
     changed = servo.model_copy(
         update={
             "description": "metal gear",
-            "parameters": params(
-                stall_torque=q(0.25, "N*m"), rest_angle=q(90, "degree"), mass=q(9, "g")
-            ),
+            "parameters": params(stall_torque=q(0.25, "N*m"), mass=q(9, "g")),
             "ports": (
                 *servo.ports[1:],
                 servo.ports[0].model_copy(update={"name": "spline"}),

@@ -8,18 +8,20 @@ Starting at a ``firmware.module`` component, :func:`firmware_inputs` finds:
 - **servos**: every connection from an MCU GPIO port to a port of type
   ``electrical.pwm_input`` whose ``protocol`` is ``servo``. The pin number is the GPIO
   port's ``gpio`` property; a pin marked ``input_only`` is an error. The servo's range
-  is the range target of the requirements whose subject is the servo (angles; the
-  tightest wins, 0 to 180 degrees when there is none); its rest position is its
-  ``rest_angle`` parameter, else the middle of the range. Its command name is the
-  component's name without the word "servo" ("Gripper servo" -> ``gripper``);
-- **I2C devices**: every ``electrical.i2c_bus`` net with MCU GPIO members. Its ``sda``
-  and ``scl`` parameters name the GPIO ports; each ``electrical.i2c_target`` member
+  is the ``command_range`` property of its PWM input (the design value, ADR-0011),
+  limited to a hobby servo's 0 to 180 degrees; a servo input without one is a
+  ``firmware.input_missing`` error. Its rest position is the middle of the range.
+  Requirements are not read: they check the design, the firmware follows it. Its command
+  name is the component's name without the word "servo" ("Gripper servo" -> ``gripper``);
+- **I2C devices**: every ``electrical.i2c_bus`` net with MCU GPIO members. Its members
+  with the ``sda`` and ``scl`` roles are the GPIO ports; each ``electrical.i2c_target`` member
   with a ``device`` property that has a template is read (address from ``address``);
 - the module's ``log_interval`` parameter, if any: the period of the automatic report.
 
-Pin data arrives only through port properties: this pack never imports the
-electronics pack. Peripherals without a template are listed in ``unsupported`` and
-left out. Everything else missing or inconsistent is a finding.
+Pin data arrives only through port properties and net member roles, whose names are a
+convention shared with the electronics pack: this pack never imports it. Peripherals
+without a template are listed in ``unsupported`` and left out. Everything else missing
+or inconsistent is a finding.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 
 from vibecreate.core.model.edges import Edge
-from vibecreate.core.model.nodes import Component, Net, Port, RangeTarget, Requirement
+from vibecreate.core.model.nodes import Component, Net, Port, QuantityRange
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.model.units import Quantity, check_dimension
 from vibecreate.core.validation.findings import Finding, error
@@ -46,8 +48,10 @@ PWM_INPUT = "electrical.pwm_input"
 I2C_BUS = "electrical.i2c_bus"
 I2C_TARGET = "electrical.i2c_target"
 SERVO_PROTOCOL = "servo"
+COMMAND_RANGE = "command_range"
+"""The PWM input property holding the angles a servo is commanded across."""
 SERVO_TRAVEL_DEG = (0, 180)
-"""A hobby servo's full travel, used when no requirement limits it."""
+"""A hobby servo's full travel: the commanded range is limited to it."""
 RESERVED_COMMANDS = frozenset({"read", "help"})
 MAX_NAME = 15
 """Longest command name the serial parser accepts (control.h ``kMaxName``)."""
@@ -64,7 +68,8 @@ class ServoInput:
     max_deg: int
     rest_deg: int
     wire_id: str
-    requirement_ids: tuple[str, ...]
+    range_port_id: str
+    """The servo input port whose ``command_range`` gives the range."""
 
 
 @dataclass(frozen=True)
@@ -92,7 +97,7 @@ class FirmwareInputs:
     """Everything the firmware project is generated from, and the nodes it came from.
 
     ``read`` is every node read; ``tests_read`` the subset the host tests depend on (the
-    module, the servos and their requirements: command names and limits, not pins).
+    module and the servos: command names and commanded ranges, not pins).
     """
 
     firmware_id: str
@@ -311,7 +316,7 @@ def _servos(r: _Reader, mcu: Component) -> tuple[ServoInput, ...]:
                 port_ids=(pin.id,),
             )
             continue
-        servos.append(_servo(r, owner, pin, wire.id))
+        servos.append(_servo(r, owner, pin, other, wire.id))
     return tuple(sorted(servos, key=lambda s: s.name))
 
 
@@ -321,40 +326,36 @@ def _degrees(quantity: Quantity) -> float | None:
     return float(quantity.to_pint().to("degree").magnitude)
 
 
-def _servo(r: _Reader, servo: Component, pin: Port, wire_id: str) -> ServoInput:
+def _servo(r: _Reader, servo: Component, pin: Port, signal: Port, wire_id: str) -> ServoInput:
     low, high = SERVO_TRAVEL_DEG
-    used: list[str] = []
-    for requirement in r.version.nodes:
-        if not isinstance(requirement, Requirement) or requirement.subject is None:
-            continue
-        if requirement.subject.node_id != servo.id:
-            continue
-        if not isinstance(requirement.target, RangeTarget):
-            continue
-        given = [q for q in (requirement.target.min, requirement.target.max) if q is not None]
-        if not all(check_dimension(q, "angle") for q in given):
-            r.fail(
-                "firmware.range_not_an_angle",
-                f"{requirement.id} limits {servo.id} but is not an angle range",
-                requirement.id,
-            )
-            continue
-        used.append(requirement.id)
-        if requirement.target.min is not None:
-            low = max(low, round(_degrees(requirement.target.min) or 0))
-        if requirement.target.max is not None:
-            high = min(high, round(_degrees(requirement.target.max) or 0))
-    r.read.update(used)
-    r.tests_read.update(used)
-    if low >= high:
+    parameter = signal.properties.get(COMMAND_RANGE)
+    commanded = parameter.value if parameter is not None else None
+    if not isinstance(commanded, QuantityRange):
         r.fail(
-            "firmware.servo_range_empty",
-            f"the requirements on {servo.id} leave no range ({low} to {high} degrees)",
+            "firmware.input_missing",
+            f"{signal.id} of {servo.id} needs a {COMMAND_RANGE!r} (a range of angles) to set "
+            "the servo's limits",
             servo.id,
-            *used,
+            port_ids=(signal.id,),
         )
-    rest = servo.parameters.get("rest_angle")
-    rest_deg = _degrees(rest.value) if rest and isinstance(rest.value, Quantity) else None
+    elif not (check_dimension(commanded.min, "angle") and check_dimension(commanded.max, "angle")):
+        r.fail(
+            "firmware.range_not_an_angle",
+            f"{signal.id}.{COMMAND_RANGE} of {servo.id} is not a range of angles",
+            servo.id,
+            port_ids=(signal.id,),
+        )
+    else:
+        low = max(low, round(_degrees(commanded.min) or 0))
+        high = min(high, round(_degrees(commanded.max) or 0))
+        if low >= high:
+            r.fail(
+                "firmware.servo_range_empty",
+                f"{signal.id}.{COMMAND_RANGE} of {servo.id} leaves no range within the "
+                f"servo's travel ({low} to {high} degrees)",
+                servo.id,
+                port_ids=(signal.id,),
+            )
     gpio = _gpio(pin)
     assert gpio is not None
     return ServoInput(
@@ -363,9 +364,9 @@ def _servo(r: _Reader, servo: Component, pin: Port, wire_id: str) -> ServoInput:
         gpio=gpio,
         min_deg=low,
         max_deg=high,
-        rest_deg=round(rest_deg) if rest_deg is not None else (low + high) // 2,
+        rest_deg=(low + high) // 2,
         wire_id=wire_id,
-        requirement_ids=tuple(sorted(used)),
+        range_port_id=signal.id,
     )
 
 

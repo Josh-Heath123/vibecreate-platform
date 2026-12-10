@@ -99,6 +99,12 @@ PORT_TYPES: dict[str, dict[str, PropertySpec]] = {
         "protocol": PropertySpec(
             kind="string", required=False, description="signal convention, e.g. 'servo'"
         ),
+        "command_range": PropertySpec(
+            kind="range",
+            dimension="angle",
+            required=False,
+            description="commanded range: the angles the input will be driven across",
+        ),
     },
     DIGITAL_INPUT: {"five_volt_only": FLAG},
     POWER_OUTPUT: {"voltage": VOLTAGE, "max_current": CURRENT},

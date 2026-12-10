@@ -24,7 +24,6 @@ from vibecreate.packs import electronics, fdm, firmware, mechanical
 PACK = "fixture"
 
 LENGTH = PropertySpec(kind="quantity", dimension="length")
-ANGLE = PropertySpec(kind="quantity", dimension="angle", required=False)
 TORQUE = PropertySpec(kind="quantity", dimension="torque")
 NUMBER = PropertySpec(kind="number")
 STRING = PropertySpec(kind="string")
@@ -32,7 +31,7 @@ STRING = PropertySpec(kind="string")
 COMPONENT_KINDS: dict[str, dict[str, PropertySpec]] = {
     "purchased_part.display": {},
     "purchased_part.button": {},
-    "purchased_part.servo": {"stall_torque": TORQUE, "rest_angle": ANGLE},
+    "purchased_part.servo": {"stall_torque": TORQUE},
     "purchased_part.sensor": {},
     "purchased_part.rtc": {},
     "purchased_part.sd_card": {},

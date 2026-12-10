@@ -16,15 +16,43 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.ids import require_prefix
-from vibecreate.core.model.units import Quantity
+from vibecreate.core.model.units import Quantity, same_dimension
 
 Source = Literal["user", "ai", "pack"]
 Status = Literal["proposed", "auto_checked", "approved", "verified"]
 Domain = Literal["mechanical", "electrical", "data"]
 Comparison = Literal["lt", "le", "eq", "ge", "gt"]
 
-ParameterValue = Quantity | bool | int | float | str
-"""A parameter value: a quantity with units, or a plain bool, number or string.
+
+class QuantityRange(BaseModel):
+    """A closed range of quantities, ``min..max``: for example a servo's commanded travel.
+
+    Both bounds are required. They must have the same dimension and ``min <= max``
+    (compared through pint); a range that breaks this still parses, so that validation
+    can report it as ``parameter.range_invalid`` (see :meth:`problem`). JSON:
+    ``{"min": {"value": .., "unit": ..}, "max": {...}}``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    min: Quantity
+    max: Quantity
+
+    def problem(self) -> str | None:
+        """Why this range is invalid, or None if it is valid."""
+        if not same_dimension(self.min, self.max):
+            return f"{self.min} and {self.max} have different dimensions"
+        if self.min.to_pint() > self.max.to_pint():
+            return f"min {self.min} is greater than max {self.max}"
+        return None
+
+    def __str__(self) -> str:
+        return f"{self.min}..{self.max}"
+
+
+ParameterValue = Quantity | QuantityRange | bool | int | float | str
+"""A parameter value: a quantity with units, a range of quantities, or a plain bool,
+number or string.
 
 Plain numbers are for dimensionless values (counts, ratios); physical values must be
 quantities.

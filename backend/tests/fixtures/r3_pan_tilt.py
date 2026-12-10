@@ -17,6 +17,7 @@ from vibecreate.core.model.nodes import (
     Issue,
     Node,
     Process,
+    QuantityRange,
     RangeTarget,
     Requirement,
     Subject,
@@ -46,7 +47,8 @@ RANGES = (
         target=RangeTarget(min=q(0, "degree"), max=q(90, "degree")),
     ),
 )
-"""Each range's subject (set once the servos exist) is its servo's rest angle."""
+"""Each range's subject (set once the servos exist) is the ``command_range`` of its
+servo's signal input: the angles the design commands it across (ADR-0011)."""
 
 
 def _requirements_and_functions() -> ChangeSet:
@@ -89,7 +91,14 @@ def _requirements_and_functions() -> ChangeSet:
     )
 
 
-REST_ANGLES = {"pan": 90, "tilt": 45}
+COMMAND_RANGES = {"pan": (0, 180), "tilt": (0, 90)}
+"""Each servo's commanded range in degrees: what the firmware clamps to."""
+
+
+def command_range(axis: str) -> QuantityRange:
+    """The commanded range of the servo on ``axis``."""
+    low, high = COMMAND_RANGES[axis]
+    return QuantityRange(min=q(low, "degree"), max=q(high, "degree"))
 
 
 def _servo(axis: str) -> Component:
@@ -97,7 +106,7 @@ def _servo(axis: str) -> Component:
         id=f"cmp_servo_{axis}",
         name=f"{axis.capitalize()} servo",
         kind="purchased_part.servo",
-        parameters=params(stall_torque=q(0.25, "N*m"), rest_angle=q(REST_ANGLES[axis], "degree")),
+        parameters=params(stall_torque=q(0.25, "N*m")),
         ports=[
             port(f"prt_servo_{axis}_horn", "mechanical.servo_spline", teeth=25),
             port(f"prt_servo_{axis}_body", "mechanical.servo_body", size="micro"),
@@ -106,6 +115,7 @@ def _servo(axis: str) -> Component:
                 "electrical.pwm_input",
                 five_volt_only=False,
                 protocol="servo",
+                command_range=command_range(axis),
             ),
             port(
                 f"prt_servo_{axis}_power",
@@ -211,7 +221,13 @@ def _components() -> ChangeSet:
         + [
             UpdateNode(
                 node=r.model_copy(
-                    update={"subject": Subject(node_id=f"cmp_servo_{axis}", parameter="rest_angle")}
+                    update={
+                        "subject": Subject(
+                            node_id=f"cmp_servo_{axis}",
+                            port_id=f"prt_servo_{axis}_signal",
+                            property="command_range",
+                        )
+                    }
                 ),
                 reason="the servo now exists; its commanded angles must stay in this range",
             )

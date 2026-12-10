@@ -35,23 +35,24 @@ class PropertySpec(BaseModel):
     """The expected form of one port property or component parameter.
 
     ``dimension`` names an entry of :data:`vibecreate.core.model.units.DIMENSIONS` and is
-    required when ``kind`` is ``"quantity"``.
+    required when ``kind`` is ``"quantity"`` or ``"range"`` (a
+    :class:`~vibecreate.core.model.nodes.QuantityRange` whose bounds have that dimension).
     """
 
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["quantity", "string", "number", "boolean"]
+    kind: Literal["quantity", "range", "string", "number", "boolean"]
     dimension: str | None = None
     required: bool = True
     description: str = ""
 
     @model_validator(mode="after")
     def _check_dimension(self) -> Self:
-        if self.kind == "quantity":
+        if self.kind in ("quantity", "range"):
             if self.dimension not in DIMENSIONS:
-                raise ValueError(f"quantity spec needs a dimension from {sorted(DIMENSIONS)}")
+                raise ValueError(f"{self.kind} spec needs a dimension from {sorted(DIMENSIONS)}")
         elif self.dimension is not None:
-            raise ValueError("only quantity specs have a dimension")
+            raise ValueError("only quantity and range specs have a dimension")
         return self
 
 

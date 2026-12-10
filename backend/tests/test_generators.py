@@ -14,6 +14,7 @@ from vibecreate.core.model.dependencies import is_artefact_stale
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.nodes import Artefact, Component, Function
 from vibecreate.core.model.project import ProjectVersion, validate
+from vibecreate.core.model.units import Quantity
 from vibecreate.core.packs.generate import artefact_id, run_generator
 from vibecreate.core.packs.generators import ArtefactDraft, GeneratorInputs, GeneratorSpec
 from vibecreate.core.packs.registry import PackRegistry, PropertySpec, RegistryError
@@ -28,7 +29,7 @@ def read(version: ProjectVersion, target_id: str) -> GeneratorInputs[float] | li
     if not isinstance(node, Component) or "size" not in node.parameters:
         return [error("toy.no_size", f"{target_id} has no size", target_id)]
     size = node.parameters["size"].value
-    assert not isinstance(size, str | bool | int | float)
+    assert isinstance(size, Quantity)
     return GeneratorInputs(
         values=size.to_pint().to("mm").magnitude, read=frozenset({target_id, "fn_hold"})
     )
