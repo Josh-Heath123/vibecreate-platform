@@ -1,6 +1,6 @@
 # TASK-0006 report: Project model v0.3 (net roles, range values, edge updates, process specs)
 
-Branch: task/0006-model-v0-3    Commits: 489a2c8 903fb07 9e8e503 6126d07 9e108f9 3ba8137 (+ this report)    Date: 2026-12-10
+Branch: task/0006-model-v0-3    Commits: 489a2c8 903fb07 9e8e503 6126d07 9e108f9 3ba8137 56aabfd; thinker follow-ups f370cf5 6c2bfe2 be4b5bc (+ this update)    Date: 2026-12-10
 
 ## Summary
 Model v0.3 is implemented as specified in ADR-0009 and ADR-0011 and the task's sections 3 and 4.
@@ -78,13 +78,13 @@ ADR-0010 is not implemented: there is no `Placement` and no `placed_in`.
 8. **Process findings use the `process.` prefix** (`process.missing_value`, `process.value_type`, `process.value_dimension`, `process.unknown_value`). They come from the same `_check_values` path as components (`component.*`) and ports (`port.*`).
 9. **`fdm.print` also declares `layer_height` (Length) and `infill_percent` (number) as optional.** The R1-R3 processes already use them, and leaving them out would add `process.unknown_value` warnings. `fdm.profile_missing` is removed, because the required spec now reports the same case as an error.
 10. **`linked()` returns nodes sorted by ID**, de-duplicated, and skips edges to missing nodes. It lives in `core.model.project` next to `ProjectVersion`.
-11. **Firmware rest position** is the midpoint of the commanded range (pan 90°, tilt 45°, the same as the old `rest_angle` values). The commanded range is still intersected with the servo's 0 to 180° travel, as before. An empty result is `firmware.servo_range_empty`.
+11. **Firmware rest position** is the midpoint of the commanded range (pan 90°, tilt 45°, the same as the old `rest_angle` values). As first submitted, the commanded range was intersected with the servo's 0 to 180° travel; after the thinker's answer to Q3, a range outside the travel is the error `firmware.range_outside_travel`. A single-angle range is `firmware.servo_range_empty`.
 12. **The headers test's toolchain list** covers the C library, common POSIX/newlib headers, the Arduino core and the libraries in use, and Unity. It is a fixed list, as the task allows.
 
 ## Commands run and results
 | Command | Result |
 | --- | --- |
-| `just check` (after every commit) | pass; final: Ruff clean, mypy strict clean (87 files), import-linter 4 contracts kept, 396 passed / 22 deselected, Vitest 3 passed |
+| `just check` (after every commit) | pass; final: Ruff clean, mypy strict clean (87 files), import-linter 4 contracts kept, 399 passed / 22 deselected, Vitest 3 passed |
 | `pytest -m docker`, `just fw-r2`, `just fw-r3` | not run: no Docker in this environment. CI's "Sandbox images" job runs `pytest -m docker` |
 | pins.h comparison script (main at 7977083 vs this branch) | R2 and R3 `pins.h` byte-identical; also pinned by `test_pins_h_is_unchanged_by_net_roles_and_command_ranges` |
 | `grep -rniE "sda\|scl\|servo\|i2c\|pwm\|firmware\|printer" src/vibecreate/core` | no product-specific names. Only a docstring in `core/jobs/runner.py` ("Core knows nothing about what a job does: CAD, firmware builds...") and the `electrical` domain literal and `voltage` dimension, which were there before |
@@ -107,7 +107,7 @@ ADR-0010 is not implemented: there is no `Placement` and no `placed_in`.
 - [x] Process-kind spec test (3.2):
   - `test_fdm.py::test_a_print_process_without_a_profile_is_rejected_by_its_parameter_spec`;
   - core: `test_model_project.py::test_process_parameters_are_checked_like_component_parameters`.
-- [ ] `just fw-r2` and `just fw-r3` compile and pass host tests with no network. Not verified here (no Docker); CI's Docker job runs the equivalent tests.
+- [x] `just fw-r2` and `just fw-r3` compile and pass host tests with no network: verified through the equivalent Docker tests in CI's Sandbox images job (green on 56aabfd); not run locally here (no Docker).
 
 ## Deviations from the task
 1. **The "existing missing-input finding" does not exist in the firmware pack.** The task says a servo without `command_range` gives "the read step's existing missing-input finding". The firmware read step had no generic one (only `firmware.target_missing`, `firmware.i2c_address_missing` and similar). I added `firmware.input_missing` (error), modelled on `mechanical.enclosure_input_missing`.
@@ -190,3 +190,17 @@ No new dependencies. Tools used here: Python 3.12 with the repo's locked environ
 7. **`fdm.print` declares `layer_height` and `infill_percent`** as optional parameters alongside the required `printer_profile`. Keep them, or should the fixtures drop those values?
 8. **Range text**: should `describe` print `20 degree..160 degree` (unabbreviated, as in ADR-0011) instead of the existing quantity abbreviation `20 deg..160 deg`?
 9. **Docker-only acceptance**: `just fw-r2`/`just fw-r3` and the narrower-pan host test are verified only by CI's Docker job on this branch.
+
+## Thinker decisions
+The thinker accepted all nine recommendations (2026-12-10):
+1. **Process finding codes**: keep `process.*`. It follows the per-node-type prefixes (`component.*`, `port.*`). No code change.
+2. **`firmware.input_missing`**: accepted as a new code. It mirrors `mechanical.enclosure_input_missing`. No code change.
+3. **Commanded range outside the servo's travel**: now an error, `firmware.range_outside_travel`, so the firmware never silently differs from the design (commit f370cf5).
+   - Tests: `test_a_command_range_outside_the_servo_travel_is_an_error` (200..250, -10..170, 10..190) and `test_the_full_travel_is_allowed_and_a_single_angle_is_not`.
+   - `docs/pack-interface.md` is updated.
+4. **I2C `target` role**: keep it. Revisit a default role only if another net type hits the same friction. No code change.
+5. **`NetPort` rename**: accepted as pack-facing API. No code change.
+6. **Validators skipped on role errors**: confirmed, and recorded in ADR-0009 decision 3 (commit be4b5bc).
+7. **`fdm.print` `layer_height` and `infill_percent`**: keep them as optional parameters. No code change.
+8. **Range text**: keep `20 deg..160 deg`. ADR-0011's example is amended to match (commit 6c2bfe2).
+9. **Docker-only acceptance**: resolved. CI's Sandbox images job passed on 56aabfd, including the R2/R3 firmware compile and host tests and the narrower-pan clamp test. The final acceptance item is therefore met through CI.
