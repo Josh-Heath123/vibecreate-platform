@@ -358,3 +358,30 @@ def test_coupled_links_warn_about_ports_without_the_coupled_property(
         ("warning", "connection.coupled_property_missing", ("net_r", "cmp_b"), ("prt_l2",)),
     ]
     assert "coupled on 'depth', but port prt_a of cmp_a has no 'depth'" in findings[0].message
+
+
+def test_process_parameters_are_checked_like_component_parameters(
+    small_registry: PackRegistry,
+) -> None:
+    small_registry.for_pack("bakery").process_kind(
+        "bake", {"temperature": PropertySpec(kind="quantity", dimension="temperature")}
+    )
+
+    def bake(**values: ParameterValue) -> Process:
+        parameters = Parameters({k: Parameter(value=v) for k, v in values.items()})
+        return Process(id="prc_b", name="b", kind="bake", parameters=parameters)
+
+    hot = Quantity(value=180, unit="degC")
+    assert validate(version(bake(temperature=hot)), small_registry) == []
+    assert [
+        (f.severity, f.code, f.node_ids) for f in validate(version(bake()), small_registry)
+    ] == [("error", "process.missing_value", ("prc_b",))]
+    assert codes(validate(version(bake(temperature=mm(3))), small_registry)) == [
+        "process.value_dimension"
+    ]
+    assert codes(validate(version(bake(temperature="hot")), small_registry)) == [
+        "process.value_type"
+    ]
+    assert codes(validate(version(bake(temperature=hot, colour="gold")), small_registry)) == [
+        "process.unknown_value"
+    ]

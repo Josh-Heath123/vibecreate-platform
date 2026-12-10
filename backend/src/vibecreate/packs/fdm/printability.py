@@ -1,9 +1,9 @@
 """The FDM printability validator. It reads only the model, never artefact files.
 
 For every Process of kind ``fdm.print``, the ``printer_profile`` parameter names a
-printer profile. Checks:
+printer profile. The parameter is required by the kind's parameter specs, so a process
+without one is a core ``process.missing_value`` error and is not checked here. Checks:
 
-- ``fdm.profile_missing`` (warning): the process names no profile.
 - ``fdm.unknown_profile`` (error): it names a profile that is not loaded.
 - ``fdm.exceeds_build_volume`` (error): an artefact that ``represents`` a component the
   process produces has a bounding box that fits the build volume in no axis-aligned
@@ -23,12 +23,18 @@ from collections import defaultdict
 from vibecreate.core.model.nodes import Artefact, Component, Node, Process
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.model.units import Quantity, check_dimension, ureg
-from vibecreate.core.packs.registry import ModelValidator, ValidatorContext
+from vibecreate.core.packs.registry import ModelValidator, PropertySpec, ValidatorContext
 from vibecreate.core.validation.findings import Finding, error, warning
 from vibecreate.packs.fdm.profiles import PrinterProfile, Profiles
 
 PRINT = "fdm.print"
 PROFILE_PARAMETER = "printer_profile"
+PRINT_PARAMETERS: dict[str, PropertySpec] = {
+    PROFILE_PARAMETER: PropertySpec(kind="string", description="printer profile ID"),
+    "layer_height": PropertySpec(kind="quantity", dimension="length", required=False),
+    "infill_percent": PropertySpec(kind="number", required=False),
+}
+"""The parameters of an ``fdm.print`` process."""
 BOUNDING_BOX = ("bounding_box_x", "bounding_box_y", "bounding_box_z")
 
 
@@ -67,14 +73,7 @@ def _profile(
 ) -> PrinterProfile | None:
     parameter = process.parameters.get(PROFILE_PARAMETER)
     if parameter is None:
-        findings.append(
-            warning(
-                "fdm.profile_missing",
-                f"{process.id} names no {PROFILE_PARAMETER!r}; printability is not checked",
-                process.id,
-            )
-        )
-        return None
+        return None  # reported by core as process.missing_value
     profile = profiles.get(str(parameter.value))
     if profile is None:
         findings.append(

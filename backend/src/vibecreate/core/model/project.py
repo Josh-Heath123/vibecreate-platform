@@ -112,14 +112,8 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
     for node in version.nodes:
         if isinstance(node, Component):
             findings += _check_component(node, registry, invalid_ports)
-        elif isinstance(node, Process) and registry.process_kind(node.kind) is None:
-            findings.append(
-                error(
-                    "process.unregistered_kind",
-                    f"process kind {node.kind!r} is not registered",
-                    node.id,
-                )
-            )
+        elif isinstance(node, Process):
+            findings += _check_process(node, registry)
     findings += _check_ranges(version)
     findings += _check_connections(version, registry, invalid_ports)
     findings += _check_nets(version, registry, invalid_ports)
@@ -274,6 +268,20 @@ def _check_component(
             invalid_ports.add(port.id)
         findings += port_findings
     return findings
+
+
+def _check_process(process: Process, registry: PackRegistry) -> list[Finding]:
+    """Check a process's kind and its parameters against the kind's specs."""
+    spec = registry.process_kind(process.kind)
+    if spec is None:
+        return [
+            error(
+                "process.unregistered_kind",
+                f"process kind {process.kind!r} is not registered",
+                process.id,
+            )
+        ]
+    return _check_values(process.parameters, spec.parameters, "process", process.id, process.id)
 
 
 def _check_port(port: Port, owner: Component, registry: PackRegistry) -> list[Finding]:

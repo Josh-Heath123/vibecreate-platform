@@ -71,12 +71,13 @@ class ComponentKindSpec(BaseModel):
 
 
 class ProcessKindSpec(BaseModel):
-    """A registered process kind."""
+    """A registered process kind and the parameters a process of this kind has."""
 
     model_config = ConfigDict(frozen=True)
 
     kind: str
     pack: str
+    parameters: PropertySpecs = PropertySpecs()
     description: str = ""
 
 
@@ -345,11 +346,19 @@ class PackRegistrar:
             kind=name, pack=self.pack, parameters=PropertySpecs(properties), description=description
         )
 
-    def process_kind(self, name: str, description: str = "") -> None:
-        """Register a process kind."""
+    def process_kind(
+        self,
+        name: str,
+        properties: Mapping[str, PropertySpec] | None = None,
+        description: str = "",
+    ) -> None:
+        """Register a process kind and the parameters its processes have.
+
+        The parameters are checked like a component kind's, with ``process.*`` codes.
+        """
         _require_new(name, self._registry._process_kinds, "process kind")
         self._registry._process_kinds[name] = ProcessKindSpec(
-            kind=name, pack=self.pack, description=description
+            kind=name, pack=self.pack, parameters=PropertySpecs(properties), description=description
         )
 
     def port_type(
