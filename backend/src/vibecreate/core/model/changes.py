@@ -61,6 +61,21 @@ class AddEdge(BaseModel):
     reason: str
 
 
+class UpdateEdge(BaseModel):
+    """Replace the non-identity fields of an existing edge, found by its ID.
+
+    ``edge`` must have the same ``type``, ``source`` and ``target`` as the edge it
+    replaces (changing those is a remove and an add); today the only other field is
+    ``input_version``. An update equal to the current edge is a ``change.noop``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    op: Literal["update_edge"] = "update_edge"
+    edge: Edge
+    reason: str
+
+
 class RemoveEdge(BaseModel):
     """Remove an existing edge."""
 
@@ -72,7 +87,8 @@ class RemoveEdge(BaseModel):
 
 
 Operation = Annotated[
-    AddNode | UpdateNode | RemoveNode | AddEdge | RemoveEdge, Field(discriminator="op")
+    AddNode | UpdateNode | RemoveNode | AddEdge | UpdateEdge | RemoveEdge,
+    Field(discriminator="op"),
 ]
 
 
@@ -144,9 +160,11 @@ def apply_change_set(
 
     Operations are applied in order, and ``created_in``/``updated_in`` are stamped (AddNode:
     both are the new version; UpdateNode: ``created_in`` is kept from the old node). An
-    UpdateNode equal to the current node (ignoring the stamps) is skipped with a
-    ``change.noop`` info finding, so it marks nothing stale; if every operation is a
-    no-op, the input version is returned unchanged. The
+    UpdateNode equal to the current node (ignoring the stamps), or an UpdateEdge equal to
+    the current edge, is skipped with a ``change.noop`` info finding, so it marks nothing
+    stale; if every operation is a no-op, the input version is returned unchanged. An
+    UpdateEdge that changes an edge's type, source or target fails with
+    ``change.edge_identity_changed``. The
     resulting version (``version.version + 1``) is validated in full and compared with the
     findings of ``version``: the change set is rejected only if it adds an error that was
     not already present. A failing operation (for example adding an existing ID) always
@@ -192,6 +210,23 @@ def apply_change_set(
                 failures.append(error("change.id_exists", f"{where}: {op.edge.id} exists"))
             else:
                 edges[op.edge.id] = op.edge
+        elif isinstance(op, UpdateEdge):
+            old_edge = edges.get(op.edge.id)
+            if old_edge is None:
+                failures.append(error("change.edge_missing", f"{where}: no edge {op.edge.id}"))
+            elif _edge_identity(old_edge) != _edge_identity(op.edge):
+                failures.append(
+                    error(
+                        "change.edge_identity_changed",
+                        f"{where}: {op.edge.id} is {_identity_text(old_edge)}; its type, "
+                        "source and target cannot change (remove it and add a new edge)",
+                        op.edge.id,
+                    )
+                )
+            elif old_edge == op.edge:
+                noops.append(info("change.noop", f"{where}: {op.edge.id} is unchanged", op.edge.id))
+            else:
+                edges[op.edge.id] = op.edge
         elif edges.pop(op.edge_id, None) is None:
             failures.append(error("change.edge_missing", f"{where}: no edge {op.edge_id}"))
 
@@ -223,6 +258,14 @@ def apply_change_set(
         new_errors=new_errors,
         pre_existing_errors=tuple(f for f in errors if f.key in previous),
     )
+
+
+def _edge_identity(edge: Edge) -> tuple[str, str, str]:
+    return (edge.type, edge.source, edge.target)
+
+
+def _identity_text(edge: Edge) -> str:
+    return f"{edge.source} -{edge.type}-> {edge.target}"
 
 
 def _stamped(node: Node, created_in: int, updated_in: int) -> Node:
@@ -445,7 +488,8 @@ def describe(change_set: ChangeSet, before: ProjectVersion) -> str:
 
     One line per operation: ``+`` adds, ``~`` updates and ``-`` removes, ending with the
     operation's reason. An update is followed by one indented line per changed value,
-    for example ``  ~ cmp_x.prt_x_1.size: M2.5 -> M3``.
+    for example ``  ~ cmp_x.prt_x_1.size: M2.5 -> M3``, or for an edge
+    ``  ~ art_x -generated_from-> cmp_x.input_version: 4 -> 7``.
     """
     nodes: dict[str, Node] = before.nodes_by_id()
     edges: dict[str, Edge] = {e.id: e for e in before.edges}
@@ -471,6 +515,18 @@ def describe(change_set: ChangeSet, before: ProjectVersion) -> str:
             line = f"- {_node_label(gone) if gone else op.node_id + ' (not found)'}"
         elif isinstance(op, AddEdge):
             line = f"+ {_edge_label(op.edge, nodes)}"
+            edges[op.edge.id] = op.edge
+        elif isinstance(op, UpdateEdge):
+            old_edge = edges.get(op.edge.id)
+            line = f"~ {_edge_label(op.edge, nodes)}"
+            if old_edge is None:
+                details = ["  (not found)"]
+            else:
+                details = [
+                    f"  ~ {_identity_text(old_edge)}.{c.label()}: "
+                    f"{_value(c.before)} -> {_value(c.after)}"
+                    for c in _field_changes(old_edge, op.edge, {"id"})
+                ] or ["  (no changes)"]
             edges[op.edge.id] = op.edge
         else:
             old_edge = edges.get(op.edge_id)

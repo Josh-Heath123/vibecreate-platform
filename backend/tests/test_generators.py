@@ -9,7 +9,15 @@ import pytest
 
 from fixtures.builders import apply_all, params, q
 from vibecreate.core.jobs.runner import FakeJobRunner, JobResult, JobSpec
-from vibecreate.core.model.changes import AddEdge, AddNode, ChangeSet, UpdateNode, apply_change_set
+from vibecreate.core.model.changes import (
+    AddEdge,
+    AddNode,
+    ChangeSet,
+    UpdateEdge,
+    UpdateNode,
+    apply_change_set,
+    describe,
+)
 from vibecreate.core.model.dependencies import is_artefact_stale
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.nodes import Artefact, Component, Function
@@ -168,10 +176,14 @@ def test_regenerating_after_a_change_updates_the_same_artefact(
 
     second = generate(v2, toy_registry, store)
     assert isinstance(second, ChangeSet)
-    ops = [(type(op).__name__, getattr(op, "edge_id", None)) for op in second.operations]
     edge_id = f"edg_{art_id}__generated_from__cmp_part"
-    # The artefact is updated; only the edge whose input changed is replaced.
-    assert ops == [("UpdateNode", None), ("RemoveEdge", edge_id), ("AddEdge", None)]
+    ops = [
+        (type(op).__name__, op.edge.id if isinstance(op, UpdateEdge) else None)
+        for op in second.operations
+    ]
+    # The artefact is updated; only the edge whose input changed gets a new input_version.
+    assert ops == [("UpdateNode", None), ("UpdateEdge", edge_id)]
+    assert f"{art_id} -generated_from-> cmp_part.input_version: 1 -> 3" in describe(second, v2)
     v3 = apply_change_set(v2, second, toy_registry).version
     assert v3 is not None
     artefact = v3.node(art_id)

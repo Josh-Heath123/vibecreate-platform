@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from vibecreate.core.model.nodes import Artefact, Component, Node, Process
-from vibecreate.core.model.project import ProjectVersion
+from vibecreate.core.model.project import ProjectVersion, linked
 from vibecreate.core.model.units import Quantity, check_dimension, ureg
 from vibecreate.core.packs.registry import ModelValidator, PropertySpec, ValidatorContext
 from vibecreate.core.validation.findings import Finding, error, warning
@@ -51,9 +51,8 @@ def printability(profiles: Profiles) -> ModelValidator:
             profile = _profile(process, profiles, findings)
             if profile is None:
                 continue
-            for edge in version.edges:
-                if edge.type == "produces" and edge.source == process.id:
-                    printers[edge.target].append((process, profile))
+            for product in linked(version, process.id, "produces"):
+                printers[product.id].append((process, profile))
 
         for component_id, used in printers.items():
             component = nodes.get(component_id)

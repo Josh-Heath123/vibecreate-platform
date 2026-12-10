@@ -4,7 +4,9 @@
 stores the output files by content hash and returns one change set that adds or updates
 an Artefact node per file, with a ``represents`` edge to the component the file is a
 model of and a ``generated_from`` edge (carrying ``input_version``) to every node the
-file was made from: the draft's own ``inputs``, or everything the generator read. It
+file was made from: the draft's own ``inputs``, or everything the generator read. On a
+later run, an existing ``generated_from`` edge whose input changed gets an ``UpdateEdge``
+with the new ``input_version``; one to a node no longer read is removed. It
 never applies the change set: that stays with
 :func:`vibecreate.core.model.changes.apply_change_set`.
 
@@ -25,6 +27,7 @@ from vibecreate.core.model.changes import (
     ChangeSet,
     Operation,
     RemoveEdge,
+    UpdateEdge,
     UpdateNode,
 )
 from vibecreate.core.model.edges import Edge
@@ -260,12 +263,19 @@ def _artefact_operations(
         for node_id in sorted(inputs.read if draft.inputs is None else draft.inputs)
     }
     existing = {e.id: e for e in version.edges if e.source == art_id}
+    updates: list[Operation] = []
     for edge in existing.values():
-        if edge.type == "generated_from" and wanted.get(edge.target) != edge:
-            operations.append(RemoveEdge(edge_id=edge.id, reason=f"input changed; {reason}"))
+        if edge.type != "generated_from":
+            continue
+        new = wanted.get(edge.target)
+        if new is None or new.id != edge.id:
+            operations.append(RemoveEdge(edge_id=edge.id, reason=f"no longer an input; {reason}"))
+        elif new != edge:
+            updates.append(UpdateEdge(edge=new, reason=f"input changed; {reason}"))
+    operations += updates
     if existing.get(represents.id) != represents:
         operations.append(AddEdge(edge=represents, reason=f"{art_id} is a model of it"))
     for edge in wanted.values():
-        if existing.get(edge.id) != edge:
+        if edge.id not in existing or existing[edge.id].target != edge.target:
             operations.append(AddEdge(edge=edge, reason=f"input of {art_id}"))
     return operations

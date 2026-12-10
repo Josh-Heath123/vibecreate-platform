@@ -29,9 +29,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from vibecreate.core.model.edges import Edge
 from vibecreate.core.model.nodes import Component, Net, Port, QuantityRange
-from vibecreate.core.model.project import ProjectVersion
+from vibecreate.core.model.project import ProjectVersion, linked
 from vibecreate.core.model.units import Quantity, check_dimension
 from vibecreate.core.validation.findings import Finding, error
 from vibecreate.packs.firmware.templates import (
@@ -230,17 +229,11 @@ def _check_names(
             )
 
 
-def _depends_on(version: ProjectVersion, source: str) -> list[Edge]:
-    return [e for e in version.edges if e.type == "depends_on" and e.source == source]
-
-
 def _mcu(r: _Reader, module: Component) -> Component | None:
-    nodes = r.version.nodes_by_id()
     mcus = [
         node
-        for e in _depends_on(r.version, module.id)
-        if isinstance(node := nodes.get(e.target), Component)
-        and any(_gpio(p) is not None for p in node.ports)
+        for node in linked(r.version, module.id, "depends_on")
+        if isinstance(node, Component) and any(_gpio(p) is not None for p in node.ports)
     ]
     if len(mcus) != 1:
         found = ", ".join(sorted(m.id for m in mcus)) or "none"

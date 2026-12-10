@@ -6,10 +6,11 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import partial
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vibecreate.core.model.edges import EDGE_RULES, Edge
+from vibecreate.core.model.edges import EDGE_RULES, Edge, EdgeType
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.nodes import (
     Component,
@@ -80,6 +81,28 @@ class ProjectVersion(BaseModel):
     def ports_by_id(self) -> dict[str, Port]:
         """Return every port, keyed by port ID."""
         return {p.id: p for c in self.components() for p in c.ports}
+
+
+def linked(
+    version: ProjectVersion,
+    node_id: str,
+    edge_type: EdgeType,
+    direction: Literal["out", "in"] = "out",
+) -> tuple[Node, ...]:
+    """Return the nodes linked to ``node_id`` by edges of ``edge_type``, sorted by ID.
+
+    ``direction="out"`` follows edges from ``node_id`` (``node_id --type--> result``),
+    ``"in"`` edges to it (``result --type--> node_id``). Edges to missing nodes are
+    skipped; a node linked by several such edges appears once.
+    """
+    nodes = version.nodes_by_id()
+    ids = {
+        (edge.target if direction == "out" else edge.source)
+        for edge in version.edges
+        if edge.type == edge_type
+        and (edge.source if direction == "out" else edge.target) == node_id
+    }
+    return tuple(nodes[i] for i in sorted(ids) if i in nodes)
 
 
 def empty_version(project_id: str) -> ProjectVersion:
