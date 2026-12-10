@@ -1,6 +1,7 @@
 # Capability pack interface
 
-Status: draft v0.3 (TASK-0004: generators). Finalised in Phase 1. Decisions: ADR-0006, ADR-0007.
+Status: draft v0.4 (TASK-0005: findings from a generator's artefacts step). Finalised in
+Phase 1. Decisions: ADR-0006, ADR-0007, ADR-0008.
 
 A capability pack is a Python package under `src/vibecreate/packs/<name>/` that
 registers its capabilities through one function:
@@ -10,7 +11,8 @@ def register(registrar: PackRegistrar) -> None: ...
 ```
 
 A pack may take extra keyword arguments with defaults for user configuration; the fdm pack
-takes `profiles` (its printer profiles, loaded from JSON files).
+takes `profiles` (its printer profiles, loaded from JSON files) and the electronics pack
+`boards` (its board files).
 
 `PackRegistrar` is obtained with `registry.for_pack("<name>")`. Every registration it
 makes is stamped with the pack name, so findings and errors can name the pack.
@@ -41,7 +43,7 @@ A `GeneratorSpec` (`core/packs/generators.py`) has three pure parts:
 | --- | --- | --- |
 | `read` | `(version, target_id) -> GeneratorInputs[T] \| list[Finding]` | Collects the inputs from the model, plus the IDs of every node it read. Findings for anything missing |
 | `job` | `(inputs) -> JobSpec` | The sandbox job: image, command, input files, limits |
-| `artefacts` | `(inputs, result) -> list[ArtefactDraft]` | Which output files become Artefact nodes: file, media type, the component each represents, the nodes each was made from (`inputs`), and values to record |
+| `artefacts` | `(inputs, result) -> list[ArtefactDraft] \| list[Finding]` | Which output files become Artefact nodes: file, media type, the component each represents, the nodes each was made from (`inputs`), and values to record. Or findings, when the job ran to completion but reports that its work failed (a compile error, failing tests) |
 
 `artefacts` gets the inputs as well as the job result, so which node a file belongs to
 comes from the model, never from the sandboxed job's output.
@@ -54,7 +56,18 @@ the file is a model of and a `generated_from` edge carrying `input_version` to e
 the file was made from. A draft's `inputs` name those nodes: a subset of what `read`
 returned (anything else is `generator.bad_draft`), or `None` for all of it. Declaring
 inputs per file keeps one part's files fresh when only another part changes. It never applies the change set. Failures are
-findings (`generator.*`, or `pack.rule_failed` for a generator part that raised).
+findings (`generator.*`, `pack.rule_failed` for a generator part that raised, or the
+generator's own findings from `artefacts`).
+
+### Job outcome versus job failure (ADR-0008)
+
+A job exits 0 when it ran to completion, even if its work failed, and reports the outcome
+in its own output (the firmware job writes `result.json`). The generator's `artefacts`
+part reads that outcome and returns findings in the pack's terms (for example
+`firmware.build_failed` with a log excerpt) instead of drafts. If it returns any finding,
+`run_generator` returns those findings, stores nothing and builds no change set. A
+non-zero exit, a timeout or rejected output mean the job itself could not run:
+`generator.job_failed`, `generator.timed_out`, `generator.output_rejected`.
 
 - Artefact IDs are stable: `art_<generator>__<node>__<file>` (non-alphanumerics become
   `_`), so regenerating updates the same nodes. Only edges whose `input_version` changed
@@ -76,6 +89,23 @@ A reader must accept their absence.
 | `watertight` | bool | Mesh files only: the mesh is closed |
 | `triangle_count` | int | Mesh files only |
 | `orientation` | str | `assembly` (as placed in the product; STEP files) or `print` (flat face down on z = 0, ready for a slicer; STL files) |
+| `binary_size` | Information | Firmware binaries: size of the file |
+| `platform`, `board` | str | Firmware files: the PlatformIO platform and board they were built for |
+| `tests_passed` | int | Test reports: test cases that passed |
+| `file_count` | int | Source archives: files in the archive |
+
+### Port property conventions (between packs)
+
+The firmware pack reads pins without importing the electronics pack, so these names are
+shared vocabulary too:
+
+| Where | Name | Meaning |
+| --- | --- | --- |
+| `electrical.gpio` port | `gpio` (int), `digital_out`, `pwm`, `adc`, `input_only`, `strapping` (bool), `logic_level` (Voltage) | A pin and its capabilities, from the board file |
+| MCU component | `firmware_platform`, `firmware_board`, `firmware_framework` (str) | How to build firmware for it (PlatformIO) |
+| `electrical.pwm_input` port | `protocol` (str, optional) | Signal convention; `servo` is an RC servo |
+| `electrical.i2c_target` port | `address` (int), `device` (str, optional) | Bus address and device type (e.g. `sht31`) |
+| `electrical.i2c_bus` net | `sda`, `scl` (str) | The IDs of the member GPIO ports used as SDA and SCL |
 
 ## Failure handling
 
@@ -93,8 +123,9 @@ guide-step templates. Their interfaces are designed when the first pack needs th
 - A pack imports only `vibecreate.core`. Never another pack.
 - Pack-to-pack data flows through the project model.
 - Generators run their jobs only through `core.jobs` sandboxes (no network, non-root,
-  read-only root filesystem, resource limits). Libraries such as build123d live only in
-  the job image; core and packs never import them (an import-linter contract).
+  read-only root filesystem, resource limits). Libraries such as build123d and tools
+  such as PlatformIO live only in the job images; core and packs never import them
+  (import-linter contracts).
 - Validators are pure functions of model state plus artefacts, and are unit-tested.
 
 ## Implemented packs
@@ -103,6 +134,12 @@ guide-step templates. Their interfaces are designed when the first pack needs th
   connection types and their rules; the `mechanical.enclosure` generator.
 - `fdm`: printer profiles, the `fdm.print` process kind and the `fdm.printability`
   validator.
+- `electronics`: board files (JSON), the MCU board, supply and regulator kinds, the
+  electrical port, connection and net types with their rules (supply voltage, logic
+  level, GPIO output capability, I2C SDA/SCL and addresses, rail current budget) and the
+  `electronics.pins` validator (strapping pins, ports that disagree with their board).
+- `firmware`: the `firmware.module` kind and the `firmware.platformio` generator (a
+  PlatformIO project from templates, compiled and host-tested in the firmware image).
 
 ## MVP packs
 

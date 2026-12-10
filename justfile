@@ -55,7 +55,7 @@ test:
     uv run --directory {{backend}} pytest
     pnpm --dir {{frontend}} test
 
-# Run the back-end tests that need Docker and the CAD image (build it with `just cad-image`)
+# Run the back-end tests that need Docker and the sandbox images (`just cad-image`, `just firmware-image`)
 test-docker:
     uv run --directory {{backend}} pytest -m docker
 
@@ -73,6 +73,18 @@ cad-image:
 # Generate R1's enclosure in the CAD sandbox; prints findings and the STEP/STL paths
 cad-r1 profile="generic_bedslinger_220":
     uv run --directory {{backend}} python scripts/cad_r1.py --profile {{profile}}
+
+# Build the firmware sandbox image (PlatformIO, ESP32 and native platforms, allowlisted libraries)
+firmware-image:
+    docker build -t vibecreate-firmware:latest infra/images/firmware
+
+# Generate, compile and host-test R3's firmware (two servos) in the firmware sandbox
+fw-r3:
+    uv run --directory {{backend}} python scripts/fw.py r3
+
+# Generate, compile and host-test R2's firmware (I2C sensor) in the firmware sandbox
+fw-r2:
+    uv run --directory {{backend}} python scripts/fw.py r2
 
 # Start local services (Postgres) and wait until healthy
 db-up:

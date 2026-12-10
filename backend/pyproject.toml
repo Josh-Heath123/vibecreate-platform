@@ -45,14 +45,15 @@ plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Docker tests need the CAD image (`just cad-image`); run them with `just test-docker`.
+# Docker tests need the sandbox images (`just cad-image`, `just firmware-image`); run them
+# with `just test-docker`.
 addopts = ["--strict-markers", "-m", "not docker"]
-markers = ["docker: needs a Docker daemon and the vibecreate-cad image"]
+markers = ["docker: needs a Docker daemon and the vibecreate-cad and vibecreate-firmware images"]
 filterwarnings = ["error"]
 
 [tool.importlinter]
 root_package = "vibecreate"
-# Needed to forbid the CAD libraries, which are not installed in the back end.
+# Needed to forbid the CAD libraries and PlatformIO, which are not installed in the back end.
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -71,3 +72,9 @@ name = "CAD libraries run only in the CAD sandbox image"
 type = "forbidden"
 source_modules = ["vibecreate"]
 forbidden_modules = ["build123d", "trimesh", "OCP"]
+
+[[tool.importlinter.contracts]]
+name = "PlatformIO runs only in the firmware sandbox image"
+type = "forbidden"
+source_modules = ["vibecreate"]
+forbidden_modules = ["platformio"]

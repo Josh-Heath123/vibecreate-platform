@@ -57,8 +57,9 @@ def run_generator(
 
     Failures are findings: ``generator.unknown``, ``generator.target_missing``, the
     generator's own read findings, ``generator.timed_out``, ``generator.output_rejected``,
-    ``generator.job_failed``, ``generator.output_missing``, ``generator.bad_draft`` and
-    ``pack.rule_failed`` (a generator part that raised, unless the registry is strict).
+    ``generator.job_failed``, ``generator.output_missing``, ``generator.bad_draft``,
+    ``pack.rule_failed`` (a generator part that raised, unless the registry is strict)
+    and whatever findings the generator's ``artefacts`` part reports instead of drafts.
     """
     generator = registry.generator(name)
     if generator is None:
@@ -95,9 +96,13 @@ def run_generator(
         failure = _job_failure(result, name, target_id)
         if failure is not None:
             return [failure]
-        drafts = guarded("artefacts", lambda: spec.artefacts(inputs, result))
+        produced = guarded("artefacts", lambda: spec.artefacts(inputs, result))
     except _Failed as failed:
         return failed.findings
+    reported = [f for f in produced if isinstance(f, Finding)]
+    if reported:
+        return reported
+    drafts = [d for d in produced if isinstance(d, ArtefactDraft)]
 
     findings = _check_drafts(drafts, result, inputs, nodes, name, target_id)
     if findings:

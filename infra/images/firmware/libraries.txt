@@ -1,0 +1,8 @@
+# Firmware library allowlist, pinned. Installed globally in the image; jobs cannot add
+# libraries. Keep in step with ALLOWED_LIBRARIES in
+# backend/src/vibecreate/packs/firmware/templates.py.
+madhephaestus/ESP32Servo@3.2.1
+adafruit/Adafruit SHT31 Library@2.2.2
+adafruit/Adafruit BusIO@1.17.4
+# The test framework used by `pio test` (host tests).
+throwtheswitch/Unity@2.6.1

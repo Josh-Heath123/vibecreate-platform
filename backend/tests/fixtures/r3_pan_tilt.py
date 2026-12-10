@@ -8,7 +8,7 @@ servo; the tilt servo's horn turns the tilt bracket (which carries the payload).
 from __future__ import annotations
 
 from fixtures.builders import add_edges, add_nodes, apply_all, connection, edge, params, port, q
-from vibecreate.core.model.changes import ChangeSet
+from vibecreate.core.model.changes import ChangeSet, UpdateNode
 from vibecreate.core.model.nodes import (
     Component,
     Decision,
@@ -17,32 +17,41 @@ from vibecreate.core.model.nodes import (
     Issue,
     Node,
     Process,
+    RangeTarget,
     Requirement,
+    Subject,
     Subsystem,
     Test,
     ValueTarget,
 )
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.registry import PackRegistry
+from vibecreate.packs.electronics import DEFAULT_BOARD, load_boards, mcu_board
 
 PROJECT_ID = "r3_pan_tilt"
 AXES = ("pan", "tilt")
 
 
+RANGES = (
+    Requirement(
+        id="req_pan_range",
+        name="Pan range",
+        text="Pan through 180 degrees: commanded angles from 0 to 180 degrees.",
+        target=RangeTarget(min=q(0, "degree"), max=q(180, "degree")),
+    ),
+    Requirement(
+        id="req_tilt_range",
+        name="Tilt range",
+        text="Tilt through 90 degrees: commanded angles from 0 to 90 degrees.",
+        target=RangeTarget(min=q(0, "degree"), max=q(90, "degree")),
+    ),
+)
+"""Each range's subject (set once the servos exist) is its servo's rest angle."""
+
+
 def _requirements_and_functions() -> ChangeSet:
     nodes: list[Node] = [
-        Requirement(
-            id="req_pan_range",
-            name="Pan range",
-            text="Pan through at least 180 degrees.",
-            target=ValueTarget(value=q(180, "degree"), comparison="ge"),
-        ),
-        Requirement(
-            id="req_tilt_range",
-            name="Tilt range",
-            text="Tilt through at least 90 degrees.",
-            target=ValueTarget(value=q(90, "degree"), comparison="ge"),
-        ),
+        *RANGES,
         Requirement(
             id="req_payload",
             name="Payload",
@@ -80,16 +89,24 @@ def _requirements_and_functions() -> ChangeSet:
     )
 
 
+REST_ANGLES = {"pan": 90, "tilt": 45}
+
+
 def _servo(axis: str) -> Component:
     return Component(
         id=f"cmp_servo_{axis}",
         name=f"{axis.capitalize()} servo",
         kind="purchased_part.servo",
-        parameters=params(stall_torque=q(0.25, "N*m")),
+        parameters=params(stall_torque=q(0.25, "N*m"), rest_angle=q(REST_ANGLES[axis], "degree")),
         ports=[
             port(f"prt_servo_{axis}_horn", "mechanical.servo_spline", teeth=25),
             port(f"prt_servo_{axis}_body", "mechanical.servo_body", size="micro"),
-            port(f"prt_servo_{axis}_signal", "electrical.pwm_input", five_volt_only=False),
+            port(
+                f"prt_servo_{axis}_signal",
+                "electrical.pwm_input",
+                five_volt_only=False,
+                protocol="servo",
+            ),
             port(
                 f"prt_servo_{axis}_power",
                 "electrical.power_input",
@@ -130,13 +147,11 @@ def _components() -> ChangeSet:
             parameters=printed,
             ports=[port("prt_tilt_bracket_horn_mount", "mechanical.horn_mount", teeth=25)],
         ),
-        Component(
-            id="cmp_mcu",
-            name="MCU board",
-            kind="mcu_board",
-            ports=[
-                port("prt_mcu_gpio_18", "electrical.pwm_output", logic_level=q(3.3, "V")),
-                port("prt_mcu_gpio_19", "electrical.pwm_output", logic_level=q(3.3, "V")),
+        mcu_board(
+            "cmp_mcu",
+            "MCU board",
+            load_boards()[DEFAULT_BOARD],
+            extra_ports=[
                 port(
                     "prt_mcu_5v_in",
                     "electrical.power_input",
@@ -149,7 +164,7 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_supply",
             name="5 V supply",
-            kind="power_supply",
+            kind="electronics.power_supply",
             ports=[
                 port(
                     "prt_supply_5v",
@@ -163,7 +178,7 @@ def _components() -> ChangeSet:
         Component(
             id="cmp_firmware",
             name="Firmware",
-            kind="firmware_module",
+            kind="firmware.module",
             ports=[port("prt_firmware_api", "data.http_server")],
         ),
         Component(
@@ -192,7 +207,16 @@ def _components() -> ChangeSet:
         author="ai",
         summary="Servos, printed parts, electronics and software",
         operations=add_nodes(nodes, "chosen to realise the functions")
-        + add_edges(edges, "structure and dependencies"),
+        + add_edges(edges, "structure and dependencies")
+        + [
+            UpdateNode(
+                node=r.model_copy(
+                    update={"subject": Subject(node_id=f"cmp_servo_{axis}", parameter="rest_angle")}
+                ),
+                reason="the servo now exists; its commanded angles must stay in this range",
+            )
+            for r, axis in zip(RANGES, AXES, strict=True)
+        ],
     )
 
 

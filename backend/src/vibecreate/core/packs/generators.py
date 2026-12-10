@@ -10,7 +10,9 @@ spec has three pure parts:
 - ``artefacts(inputs, result)`` says which output files become Artefact nodes, which node
   each belongs to, which of the read nodes each was made from, and the values (for
   example a bounding box) to record on them. It gets the inputs too, so which node a
-  file belongs to never comes from the sandboxed job.
+  file belongs to never comes from the sandboxed job. It may instead return findings,
+  when a job that ran to completion reports that its work failed (for example a
+  compile error), so the failure is reported in the pack's own terms.
 
 :func:`vibecreate.core.packs.generate.run_generator` runs the three in order. Core finds
 generators by name and never imports a pack.
@@ -68,7 +70,7 @@ class GeneratorSpec[T]:
 
     read: Callable[[ProjectVersion, str], GeneratorInputs[T] | list[Finding]]
     job: Callable[[GeneratorInputs[T]], JobSpec]
-    artefacts: Callable[[GeneratorInputs[T], JobResult], list[ArtefactDraft]]
+    artefacts: Callable[[GeneratorInputs[T], JobResult], list[ArtefactDraft] | list[Finding]]
     description: str = ""
 
 

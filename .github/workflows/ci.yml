@@ -1,5 +1,5 @@
 # Mirrors `just check` (lint, typecheck, boundaries, test) plus a front-end build, and
-# `just test-docker` (the sandbox and CAD tests) against the CAD image.
+# `just test-docker` (the sandbox, CAD and firmware tests) against the sandbox images.
 name: CI
 
 on:
@@ -50,10 +50,17 @@ jobs:
         run: uv run pytest
 
   cad:
-    name: CAD sandbox
+    name: Sandbox images (CAD, firmware)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+
+      # The firmware image is about 10 GB unpacked; the runner's preinstalled SDKs are
+      # removed to make room for it.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -66,6 +73,15 @@ jobs:
           load: true
           cache-from: type=gha,scope=cad-image
           cache-to: type=gha,scope=cad-image,mode=max
+
+      - name: Build the firmware image (layer cache in GitHub Actions)
+        uses: docker/build-push-action@v7
+        with:
+          context: infra/images/firmware
+          tags: vibecreate-firmware:latest
+          load: true
+          cache-from: type=gha,scope=firmware-image
+          cache-to: type=gha,scope=firmware-image,mode=max
 
       - name: Set up uv and Python 3.12
         uses: astral-sh/setup-uv@v10.4.2 # no floating major tag is published
