@@ -8,9 +8,10 @@ Starting at a ``firmware.module`` component, :func:`firmware_inputs` finds:
 - **servos**: every connection from an MCU GPIO port to a port of type
   ``electrical.pwm_input`` whose ``protocol`` is ``servo``. The pin number is the GPIO
   port's ``gpio`` property; a pin marked ``input_only`` is an error. The servo's range
-  is the ``command_range`` property of its PWM input (the design value, ADR-0011),
-  limited to a hobby servo's 0 to 180 degrees; a servo input without one is a
-  ``firmware.input_missing`` error. Its rest position is the middle of the range.
+  is the ``command_range`` property of its PWM input (the design value, ADR-0011). It
+  must lie within a hobby servo's 0 to 180 degrees (``firmware.range_outside_travel``,
+  never silently trimmed); a servo input without one is a ``firmware.input_missing``
+  error. Its rest position is the middle of the range.
   Requirements are not read: they check the design, the firmware follows it. Its command
   name is the component's name without the word "servo" ("Gripper servo" -> ``gripper``);
 - **I2C devices**: every ``electrical.i2c_bus`` net with MCU GPIO members. Its members
@@ -50,7 +51,7 @@ SERVO_PROTOCOL = "servo"
 COMMAND_RANGE = "command_range"
 """The PWM input property holding the angles a servo is commanded across."""
 SERVO_TRAVEL_DEG = (0, 180)
-"""A hobby servo's full travel: the commanded range is limited to it."""
+"""A hobby servo's full travel: the commanded range must lie within it."""
 RESERVED_COMMANDS = frozenset({"read", "help"})
 MAX_NAME = 15
 """Longest command name the serial parser accepts (control.h ``kMaxName``)."""
@@ -339,16 +340,26 @@ def _servo(r: _Reader, servo: Component, pin: Port, signal: Port, wire_id: str) 
             port_ids=(signal.id,),
         )
     else:
-        low = max(low, round(_degrees(commanded.min) or 0))
-        high = min(high, round(_degrees(commanded.max) or 0))
-        if low >= high:
+        wanted_low = round(_degrees(commanded.min) or 0)
+        wanted_high = round(_degrees(commanded.max) or 0)
+        if wanted_low < low or wanted_high > high:
             r.fail(
-                "firmware.servo_range_empty",
-                f"{signal.id}.{COMMAND_RANGE} of {servo.id} leaves no range within the "
-                f"servo's travel ({low} to {high} degrees)",
+                "firmware.range_outside_travel",
+                f"{signal.id}.{COMMAND_RANGE} of {servo.id} is {wanted_low} to {wanted_high} "
+                f"degrees, outside the servo's travel of {low} to {high} degrees",
                 servo.id,
                 port_ids=(signal.id,),
             )
+        else:
+            low, high = wanted_low, wanted_high
+            if low >= high:
+                r.fail(
+                    "firmware.servo_range_empty",
+                    f"{signal.id}.{COMMAND_RANGE} of {servo.id} is a single angle "
+                    f"({low} degrees); the servo needs a range to move across",
+                    servo.id,
+                    port_ids=(signal.id,),
+                )
     gpio = _gpio(pin)
     assert gpio is not None
     return ServoInput(

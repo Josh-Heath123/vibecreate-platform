@@ -168,13 +168,30 @@ def test_a_servo_input_without_a_command_range_is_a_finding(
     ]
 
 
-def test_a_command_range_outside_the_servo_travel_is_a_finding(
-    r3: ProjectVersion, registry: PackRegistry
+@pytest.mark.parametrize(("low", "high"), [(200, 250), (-10, 170), (10, 190)])
+def test_a_command_range_outside_the_servo_travel_is_an_error(
+    r3: ProjectVersion, registry: PackRegistry, low: float, high: float
 ) -> None:
-    version = set_pan_range(r3, registry, 200, 250).version
+    version = set_pan_range(r3, registry, low, high).version
     assert version is not None  # requirement.unmet is a warning
 
-    assert read_findings(version) == ["firmware.servo_range_empty"]
+    findings = firmware_inputs(version, "cmp_firmware", TEMPLATES)
+
+    assert isinstance(findings, list)
+    assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
+        ("firmware.range_outside_travel", ("cmp_servo_pan",), ("prt_servo_pan_signal",))
+    ]
+
+
+def test_the_full_travel_is_allowed_and_a_single_angle_is_not(
+    r3: ProjectVersion, registry: PackRegistry
+) -> None:
+    full = set_pan_range(r3, registry, 0, 180).version
+    point = set_pan_range(r3, registry, 45, 45).version
+    assert full is not None and point is not None
+
+    assert (read(full).servos[0].min_deg, read(full).servos[0].max_deg) == (0, 180)
+    assert read_findings(point) == ["firmware.servo_range_empty"]
 
 
 def test_the_mcu_must_be_found(r3: ProjectVersion) -> None:

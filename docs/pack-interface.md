@@ -121,7 +121,7 @@ shared vocabulary too:
 | `electrical.gpio` port | `gpio` (int), `digital_out`, `pwm`, `adc`, `input_only`, `strapping` (bool), `logic_level` (Voltage) | A pin and its capabilities, from the board file |
 | MCU component | `firmware_platform`, `firmware_board`, `firmware_framework` (str) | How to build firmware for it (PlatformIO) |
 | `electrical.pwm_input` port | `protocol` (str, optional) | Signal convention; `servo` is an RC servo |
-| `electrical.pwm_input` port | `command_range` (range of Angle, optional) | The commanded range: the angles the input will be driven across. The firmware clamps to it; a servo without one is `firmware.input_missing` |
+| `electrical.pwm_input` port | `command_range` (range of Angle, optional) | The commanded range: the angles the input will be driven across. The firmware clamps to it; a servo without one is `firmware.input_missing`, one outside the servo's 0 to 180° travel `firmware.range_outside_travel` |
 | `electrical.i2c_target` port | `address` (int), `device` (str, optional) | Bus address and device type (e.g. `sht31`) |
 | `electrical.i2c_bus` net | member roles `sda`, `scl` (exactly one GPIO each), `target` (I2C targets) | Which member pins are the data and clock lines |
 
