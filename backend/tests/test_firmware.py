@@ -19,13 +19,13 @@ from fixtures.fake_firmware import (
     sources,
     tampered_archive,
 )
-from fixtures.firmware import generate, set_pan_range, sha, stale
+from fixtures.firmware import generate, set_pan_range, set_pan_requirement, sha, stale
 from fixtures.generation import artefacts
-from fixtures.wiring import PAN_SIGNAL, apply_update, move_wire
+from fixtures.wiring import PAN_SIGNAL, apply_update, move_wire, net
 from vibecreate.core.jobs.runner import FakeJobRunner
 from vibecreate.core.model.changes import ChangeSet, apply_change_set
 from vibecreate.core.model.dependencies import is_artefact_stale
-from vibecreate.core.model.nodes import Component, Requirement
+from vibecreate.core.model.nodes import Component, NetMember, Parameters, Requirement
 from vibecreate.core.model.project import ProjectVersion
 from vibecreate.core.packs.registry import PackRegistry
 from vibecreate.core.storage import LocalArtefactStore
@@ -95,17 +95,13 @@ def test_reads_r3(r3: ProjectVersion) -> None:
         "cmp_servo_tilt",
         "con_mcu_gpio_18__servo_pan_signal",
         "con_mcu_gpio_19__servo_tilt_signal",
-        "req_pan_range",
-        "req_tilt_range",
     }
-    # The host tests use names and limits, not pins.
-    assert inputs.tests_read == {
-        "cmp_firmware",
-        "cmp_servo_pan",
-        "cmp_servo_tilt",
-        "req_pan_range",
-        "req_tilt_range",
-    }
+    # The host tests use names and commanded ranges, not pins.
+    assert inputs.tests_read == {"cmp_firmware", "cmp_servo_pan", "cmp_servo_tilt"}
+    assert [s.range_port_id for s in inputs.servos] == [
+        "prt_servo_pan_signal",
+        "prt_servo_tilt_signal",
+    ]
 
 
 def test_reads_r2(r2: ProjectVersion) -> None:
@@ -132,7 +128,7 @@ def test_command_names_come_from_component_names() -> None:
     assert command_name("Temperature and humidity sensor") == "temperature_and_humidity_sensor"
 
 
-def test_without_a_range_requirement_a_servo_gets_full_travel(
+def test_the_servo_range_comes_from_the_command_range_not_the_requirement(
     r3: ProjectVersion, registry: PackRegistry
 ) -> None:
     requirement = r3.node("req_tilt_range")
@@ -142,14 +138,60 @@ def test_without_a_range_requirement_a_servo_gets_full_travel(
 
     tilt = read(unbound).servos[1]
 
-    assert (tilt.min_deg, tilt.max_deg, tilt.requirement_ids) == (0, 180, ())
+    assert (tilt.min_deg, tilt.max_deg, tilt.rest_deg) == (0, 90, 45)
 
 
-def test_an_empty_range_is_a_finding(r3: ProjectVersion, registry: PackRegistry) -> None:
-    version = set_pan_range(r3, registry, 200, 250).version
+def test_a_servo_input_without_a_command_range_is_a_finding(
+    r3: ProjectVersion, registry: PackRegistry
+) -> None:
+    servo = r3.node("cmp_servo_tilt")
+    assert isinstance(servo, Component)
+    ports = tuple(
+        p.model_copy(update={"properties": Parameters({
+            k: v for k, v in p.properties.items() if k != "command_range"})})
+        for p in servo.ports
+    )  # fmt: skip
+    without = r3.model_copy(
+        update={
+            "nodes": tuple(
+                servo.model_copy(update={"ports": ports}) if n.id == servo.id else n
+                for n in r3.nodes
+            )
+        }
+    )
+
+    findings = firmware_inputs(without, "cmp_firmware", TEMPLATES)
+
+    assert isinstance(findings, list)
+    assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
+        ("firmware.input_missing", ("cmp_servo_tilt",), ("prt_servo_tilt_signal",))
+    ]
+
+
+@pytest.mark.parametrize(("low", "high"), [(200, 250), (-10, 170), (10, 190)])
+def test_a_command_range_outside_the_servo_travel_is_an_error(
+    r3: ProjectVersion, registry: PackRegistry, low: float, high: float
+) -> None:
+    version = set_pan_range(r3, registry, low, high).version
     assert version is not None  # requirement.unmet is a warning
 
-    assert read_findings(version) == ["firmware.servo_range_empty"]
+    findings = firmware_inputs(version, "cmp_firmware", TEMPLATES)
+
+    assert isinstance(findings, list)
+    assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
+        ("firmware.range_outside_travel", ("cmp_servo_pan",), ("prt_servo_pan_signal",))
+    ]
+
+
+def test_the_full_travel_is_allowed_and_a_single_angle_is_not(
+    r3: ProjectVersion, registry: PackRegistry
+) -> None:
+    full = set_pan_range(r3, registry, 0, 180).version
+    point = set_pan_range(r3, registry, 45, 45).version
+    assert full is not None and point is not None
+
+    assert (read(full).servos[0].min_deg, read(full).servos[0].max_deg) == (0, 180)
+    assert read_findings(point) == ["firmware.servo_range_empty"]
 
 
 def test_the_mcu_must_be_found(r3: ProjectVersion) -> None:
@@ -222,8 +264,11 @@ def test_r3_pins_and_limits_come_from_the_model(r3: ProjectVersion) -> None:
         "#define LIMIT_PAN_REST_DEG 90",
         "#define LIMIT_TILT_MAX_DEG 90",
     ):
-        assert line in project["include/limits.h"]
-    assert "#include_next <limits.h>" in project["include/limits.h"]
+        assert line in project["include/vc_limits.h"]
+    assert (
+        "// cmp_servo_pan range from prt_servo_pan_signal.command_range"
+        in (project["include/vc_limits.h"])
+    )
     assert 'command_is(cmd, "pan")' in project["src/main.cpp"]
     assert "#include <ESP32Servo.h>" in project["src/main.cpp"]
     assert "platform = espressif32@9.0.0" in project["platformio.ini"]
@@ -237,10 +282,106 @@ def test_r2_reads_its_sensor_on_the_modelled_bus(r2: ProjectVersion) -> None:
     assert "#define PIN_I2C_SDA 21" in project["include/pins.h"]
     assert "#define PIN_I2C_SCL 22" in project["include/pins.h"]
     assert "#define I2C_TEMPERATURE_AND_HUMIDITY_SENSOR_ADDRESS 0x44" in project["include/pins.h"]
-    assert "#define REPORT_INTERVAL_MS 10000UL" in project["include/limits.h"]
+    assert "#define REPORT_INTERVAL_MS 10000UL" in project["include/vc_limits.h"]
     assert "Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);" in project["src/main.cpp"]
     assert "#include <Adafruit_SHT31.h>" in project["src/main.cpp"]
     assert "Servo" not in project["src/main.cpp"]
+
+
+R2_PINS_H = """\
+// Generated by VibeCreate from the project model. Regenerate instead of editing.
+// MCU: cmp_mcu (esp32dev)
+#pragma once
+
+// I2C bus net_i2c
+#define PIN_I2C_SDA 21
+#define PIN_I2C_SCL 22
+// cmp_sensor (sht31)
+#define I2C_TEMPERATURE_AND_HUMIDITY_SENSOR_ADDRESS 0x44
+"""
+R3_PINS_H = """\
+// Generated by VibeCreate from the project model. Regenerate instead of editing.
+// MCU: cmp_mcu (esp32dev)
+#pragma once
+
+// cmp_servo_pan signal, wired by con_mcu_gpio_18__servo_pan_signal
+#define PIN_PAN 18
+// cmp_servo_tilt signal, wired by con_mcu_gpio_19__servo_tilt_signal
+#define PIN_TILT 19
+"""
+
+
+def test_pins_h_is_unchanged_by_net_roles_and_command_ranges(
+    r2: ProjectVersion, r3: ProjectVersion
+) -> None:
+    """Byte for byte the pins.h generated from the TASK-0005 model (net parameters)."""
+    assert files(r2)["include/pins.h"] == R2_PINS_H
+    assert files(r3)["include/pins.h"] == R3_PINS_H
+
+
+def test_i2c_pins_follow_the_member_roles(r2: ProjectVersion, registry: PackRegistry) -> None:
+    bus = net(r2, "net_i2c")
+    swapped = bus.model_copy(
+        update={
+            "members": tuple(
+                NetMember(port_id=m.port_id, role={"sda": "scl", "scl": "sda"}[m.role])
+                if m.role in ("sda", "scl")
+                else m
+                for m in bus.members
+            )
+        }
+    )
+    version = apply_update(r2, registry, swapped).version
+    assert version is not None
+
+    pins = files(version)["include/pins.h"]
+
+    assert "#define PIN_I2C_SDA 22" in pins and "#define PIN_I2C_SCL 21" in pins
+
+
+def test_an_i2c_bus_without_an_scl_member_is_a_read_finding(r2: ProjectVersion) -> None:
+    bus = net(r2, "net_i2c")
+    no_scl = bus.model_copy(update={"members": tuple(m for m in bus.members if m.role != "scl")})
+    lenient = r2.model_copy(
+        update={"nodes": tuple(no_scl if n.id == bus.id else n for n in r2.nodes)}
+    )
+
+    assert read_findings(lenient) == ["firmware.i2c_pins_missing"]
+
+
+STANDARD_HEADERS = frozenset(
+    {
+        # C library (and the <c...> C++ wrappers' names without the c)
+        "assert.h", "complex.h", "ctype.h", "errno.h", "fenv.h", "float.h", "inttypes.h",
+        "iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h", "signal.h", "stdalign.h",
+        "stdarg.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h",
+        "stdnoreturn.h", "string.h", "tgmath.h", "threads.h", "time.h", "uchar.h", "wchar.h",
+        "wctype.h",
+        # POSIX and newlib headers the toolchains ship
+        "unistd.h", "fcntl.h", "sys/types.h", "sched.h", "pthread.h", "endian.h", "malloc.h",
+        "alloca.h", "memory.h", "strings.h", "termios.h", "dirent.h", "regex.h", "config.h",
+        # Arduino core and common libraries (ESP32 Arduino)
+        "Arduino.h", "Wire.h", "SPI.h", "WString.h", "Print.h", "Stream.h", "Client.h",
+        "Server.h", "IPAddress.h", "HardwareSerial.h", "Esp.h", "pins_arduino.h", "binary.h",
+        "Servo.h", "ESP32Servo.h", "Adafruit_SHT31.h",
+        # Unity test framework
+        "unity.h", "unity_config.h",
+    }
+)  # fmt: skip
+"""Headers a generated header must not shadow (a fixed list, see TASK-0006 5.4)."""
+
+
+@pytest.mark.parametrize("product", ["r2", "r3"])
+def test_generated_headers_shadow_no_toolchain_header(
+    product: str, r2: ProjectVersion, r3: ProjectVersion
+) -> None:
+    project = files({"r2": r2, "r3": r3}[product])
+
+    assert not [path for path, text in project.items() if "#include_next" in text]
+    headers = {p.rsplit("/", 1)[-1].lower() for p in project if p.endswith(".h")}
+    assert headers == {"pins.h", "vc_limits.h", "control.h"}
+    assert not headers & {h.rsplit("/", 1)[-1].lower() for h in STANDARD_HEADERS}
+    assert "include/limits.h" not in project
 
 
 def test_no_pin_number_is_written_by_hand() -> None:
@@ -338,13 +479,7 @@ def test_moving_a_pin_leaves_the_test_results_fresh(
     moved = move_wire(version, registry, PAN_SIGNAL, "prt_mcu_gpio_25").version
     assert moved is not None
 
-    assert made_from == {
-        "cmp_firmware",
-        "cmp_servo_pan",
-        "cmp_servo_tilt",
-        "req_pan_range",
-        "req_tilt_range",
-    }
+    assert made_from == {"cmp_firmware", "cmp_servo_pan", "cmp_servo_tilt"}
     assert not is_artefact_stale(moved, results.id)
     assert is_artefact_stale(moved, artefacts(moved)["cmp_firmware/firmware.bin"].id)
 
@@ -358,14 +493,37 @@ def test_changing_the_pan_range_changes_limits_h_and_the_test(
     assert narrowed is not None
 
     project = files(narrowed)
-    assert "#define LIMIT_PAN_MIN_DEG 30" in project["include/limits.h"]
-    assert "#define LIMIT_PAN_MAX_DEG 150" in project["include/limits.h"]
+    assert "#define LIMIT_PAN_MIN_DEG 30" in project["include/vc_limits.h"]
+    assert "#define LIMIT_PAN_MAX_DEG 150" in project["include/vc_limits.h"]
     test = project["test/test_control/test_main.cpp"]
     assert 'parse_command("pan 180", &cmd)' in test
     assert "TEST_ASSERT_EQUAL_INT(150, control::clamp(cmd.value, LIMIT_PAN_MIN_DEG" in test
     assert "TEST_ASSERT_EQUAL_INT(30, control::clamp(0, LIMIT_PAN_MIN_DEG" in test
     assert "RUN_TEST(test_pan_is_clamped_to_30_150);" in test
-    assert "cmp_firmware/tests.json" in stale(narrowed)
+    assert stale(narrowed) == {
+        "cmp_firmware/firmware.bin",
+        "cmp_firmware/source.tar.gz",
+        "cmp_firmware/build.log",
+        "cmp_firmware/tests.json",
+    }
+
+
+def test_changing_only_the_requirement_changes_no_generated_file(
+    r3: ProjectVersion, registry: PackRegistry, store: LocalArtefactStore
+) -> None:
+    before = generated(r3, registry, store)
+
+    result = set_pan_requirement(before, registry, 30, 150)
+    assert result.version is not None
+
+    assert [(f.severity, f.code, f.port_ids) for f in result.findings] == [
+        ("warning", "requirement.unmet", ("prt_servo_pan_signal",))
+    ]
+    assert stale(result.version) == set()
+    after = generated(result.version, registry, store)
+    key = "cmp_firmware/source.tar.gz"
+    assert sha(after, key) == sha(before, key)
+    assert files(result.version) == files(before)
 
 
 def test_generating_twice_gives_the_same_source_archive(

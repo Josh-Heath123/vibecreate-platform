@@ -6,10 +6,11 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import partial
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vibecreate.core.model.edges import EDGE_RULES, Edge
+from vibecreate.core.model.edges import EDGE_RULES, Edge, EdgeType
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.nodes import (
     Component,
@@ -19,6 +20,7 @@ from vibecreate.core.model.nodes import (
     Parameter,
     Port,
     Process,
+    QuantityRange,
     RangeTarget,
     Requirement,
     ValueTarget,
@@ -27,7 +29,8 @@ from vibecreate.core.model.units import Quantity, check_dimension, same_dimensio
 from vibecreate.core.packs.registry import (
     ConnectionContext,
     NetContext,
-    NetMember,
+    NetPort,
+    NetTypeSpec,
     PackRegistry,
     PropertySpec,
     ValidatorContext,
@@ -80,6 +83,28 @@ class ProjectVersion(BaseModel):
         return {p.id: p for c in self.components() for p in c.ports}
 
 
+def linked(
+    version: ProjectVersion,
+    node_id: str,
+    edge_type: EdgeType,
+    direction: Literal["out", "in"] = "out",
+) -> tuple[Node, ...]:
+    """Return the nodes linked to ``node_id`` by edges of ``edge_type``, sorted by ID.
+
+    ``direction="out"`` follows edges from ``node_id`` (``node_id --type--> result``),
+    ``"in"`` edges to it (``result --type--> node_id``). Edges to missing nodes are
+    skipped; a node linked by several such edges appears once.
+    """
+    nodes = version.nodes_by_id()
+    ids = {
+        (edge.target if direction == "out" else edge.source)
+        for edge in version.edges
+        if edge.type == edge_type
+        and (edge.source if direction == "out" else edge.target) == node_id
+    }
+    return tuple(nodes[i] for i in sorted(ids) if i in nodes)
+
+
 def empty_version(project_id: str) -> ProjectVersion:
     """Return version 0 of a project: no nodes and no edges."""
     return ProjectVersion(project_id=project_id)
@@ -94,9 +119,10 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
     parameters/properties against the registered specs; connections (ports exist,
     registered connection type, domains, ``max_connections``, then compatibility rules);
     nets (registered type, members exist and are allowed, a port in at most one net,
-    then the net validator); requirements; and finally model-level validators. A port on
-    a coupled connection or net that lacks a coupled property gets a
-    ``connection.coupled_property_missing`` warning.
+    member roles, then the net validator, which runs only if all of that passed);
+    requirements; and finally model-level validators. A port on a coupled connection or
+    net that lacks a coupled property gets a ``connection.coupled_property_missing``
+    warning.
 
     Pack rules and validators only see ports that passed their own checks. A rule that
     raises becomes a ``pack.rule_failed`` error, unless the registry is strict.
@@ -109,14 +135,9 @@ def validate(version: ProjectVersion, registry: PackRegistry) -> list[Finding]:
     for node in version.nodes:
         if isinstance(node, Component):
             findings += _check_component(node, registry, invalid_ports)
-        elif isinstance(node, Process) and registry.process_kind(node.kind) is None:
-            findings.append(
-                error(
-                    "process.unregistered_kind",
-                    f"process kind {node.kind!r} is not registered",
-                    node.id,
-                )
-            )
+        elif isinstance(node, Process):
+            findings += _check_process(node, registry)
+    findings += _check_ranges(version)
     findings += _check_connections(version, registry, invalid_ports)
     findings += _check_nets(version, registry, invalid_ports)
     for node in version.nodes:
@@ -222,6 +243,30 @@ def _check_edges(edges: Iterable[Edge], nodes: Mapping[str, Node]) -> list[Findi
     return findings
 
 
+def _check_ranges(version: ProjectVersion) -> list[Finding]:
+    """Report every range-valued parameter or port property that is not a valid range."""
+    findings: list[Finding] = []
+    for node in version.nodes:
+        values: list[tuple[Mapping[str, Parameter], str, tuple[str, ...]]]
+        values = [(node.parameters, "", ())]
+        if isinstance(node, Component):
+            values += [(p.properties, f"{p.id}.", (p.id,)) for p in node.ports]
+        for parameters, where, port_ids in values:
+            for name, parameter in parameters.items():
+                value = parameter.value
+                problem = value.problem() if isinstance(value, QuantityRange) else None
+                if problem is not None:
+                    findings.append(
+                        error(
+                            "parameter.range_invalid",
+                            f"{node.id}.{where}{name}: {problem}",
+                            node.id,
+                            port_ids=port_ids,
+                        )
+                    )
+    return findings
+
+
 def _check_component(
     component: Component, registry: PackRegistry, invalid_ports: set[str]
 ) -> list[Finding]:
@@ -246,6 +291,20 @@ def _check_component(
             invalid_ports.add(port.id)
         findings += port_findings
     return findings
+
+
+def _check_process(process: Process, registry: PackRegistry) -> list[Finding]:
+    """Check a process's kind and its parameters against the kind's specs."""
+    spec = registry.process_kind(process.kind)
+    if spec is None:
+        return [
+            error(
+                "process.unregistered_kind",
+                f"process kind {process.kind!r} is not registered",
+                process.id,
+            )
+        ]
+    return _check_values(process.parameters, spec.parameters, "process", process.id, process.id)
 
 
 def _check_port(port: Port, owner: Component, registry: PackRegistry) -> list[Finding]:
@@ -296,11 +355,7 @@ def _check_values(
                     port_ids=port_ids,
                 )
             )
-        elif (
-            isinstance(value, Quantity)
-            and spec.dimension is not None
-            and not check_dimension(value, spec.dimension)
-        ):
+        elif spec.dimension is not None and not _has_dimension(value, spec.dimension):
             findings.append(
                 error(
                     f"{prefix}.value_dimension",
@@ -321,9 +376,23 @@ def _check_values(
     return findings
 
 
+def _has_dimension(value: object, dimension: str) -> bool:
+    """A quantity, or both bounds of a valid range, have ``dimension``."""
+    if isinstance(value, Quantity):
+        return check_dimension(value, dimension)
+    if isinstance(value, QuantityRange):
+        # An invalid range is reported once, as parameter.range_invalid.
+        return value.problem() is not None or (
+            check_dimension(value.min, dimension) and check_dimension(value.max, dimension)
+        )
+    return True
+
+
 def _has_kind(value: object, spec: PropertySpec) -> bool:
     if spec.kind == "quantity":
         return isinstance(value, Quantity)
+    if spec.kind == "range":
+        return isinstance(value, QuantityRange)
     if spec.kind == "boolean":
         return isinstance(value, bool)
     if spec.kind == "number":
@@ -477,8 +546,8 @@ def _check_nets(
                 )
             )
         valid = type_spec is not None
-        members: list[NetMember] = []
-        for port_id, count in Counter(net.members).items():
+        members: list[NetPort] = []
+        for port_id, count in Counter(net.port_ids).items():
             if count > 1:
                 findings.append(
                     error(
@@ -518,8 +587,14 @@ def _check_nets(
             if port_spec is None or port_id in invalid_ports:
                 valid = False
             else:
-                members.append(NetMember(port=port, component=owner, spec=port_spec))
+                members.append(
+                    NetPort(port=port, component=owner, spec=port_spec, role=net.role_of(port_id))
+                )
         if type_spec is not None:
+            role_findings = _check_net_roles(net, type_spec, ports)
+            if role_findings:
+                valid = False
+            findings += role_findings
             for member in members:
                 findings += _missing_coupled_properties(
                     net.id, type_spec.coupled_properties, member.port, member.component
@@ -548,6 +623,78 @@ def _check_nets(
                     port_ids=(port_id,),
                 )
             )
+    return findings
+
+
+def _check_net_roles(net: Net, type_spec: NetTypeSpec, ports: Mapping[str, Port]) -> list[Finding]:
+    """Check member roles against the net type's declared roles (ADR-0009 decision 3)."""
+    findings: list[Finding] = []
+    roles = type_spec.roles
+    first = {m.port_id: m for m in reversed(net.members)}  # first entry of each port wins
+    members = [first[p] for p in dict.fromkeys(net.port_ids)]
+    if not roles:
+        given = [m.port_id for m in members if m.role is not None]
+        if given:
+            findings.append(
+                error(
+                    "net.role_not_allowed",
+                    f"net {net.id}: a {net.net_type} net has no roles, but member(s) "
+                    f"{given} have one",
+                    net.id,
+                    port_ids=given,
+                )
+            )
+        return findings
+    missing = [m.port_id for m in members if m.role is None]
+    if missing:
+        findings.append(
+            error(
+                "net.role_missing",
+                f"net {net.id}: member(s) {missing} need a role, one of {sorted(roles)}",
+                net.id,
+                port_ids=missing,
+            )
+        )
+    unknown = [m for m in members if m.role is not None and m.role not in roles]
+    for member in unknown:
+        findings.append(
+            error(
+                "net.role_unknown",
+                f"net {net.id}: role {member.role!r} of {member.port_id} is not a role of "
+                f"{net.net_type} (roles: {sorted(roles)})",
+                net.id,
+                port_ids=(member.port_id,),
+            )
+        )
+    for member in members:
+        spec = roles.get(member.role or "")
+        port = ports.get(member.port_id)
+        if spec is None or spec.port_types is None or port is None:
+            continue
+        if port.port_type not in spec.port_types:
+            findings.append(
+                error(
+                    "net.role_port_type",
+                    f"net {net.id}: port {member.port_id} of type {port.port_type} may not "
+                    f"be {member.role!r} (allowed: {sorted(spec.port_types)})",
+                    net.id,
+                    port_ids=(member.port_id,),
+                )
+            )
+    for name, spec in roles.items():
+        with_role = [m.port_id for m in members if m.role == name]
+        count = len(with_role)
+        if count >= spec.min_members and (spec.max_members is None or count <= spec.max_members):
+            continue
+        allowed = f"{spec.min_members}..{'' if spec.max_members is None else spec.max_members}"
+        findings.append(
+            error(
+                "net.role_count",
+                f"net {net.id}: role {name!r} has {count} member(s), allowed {allowed}",
+                net.id,
+                port_ids=with_role,
+            )
+        )
     return findings
 
 
@@ -629,6 +776,8 @@ def _check_requirement(requirement: Requirement, nodes: Mapping[str, Node]) -> l
     if requirement.target is None:
         return []
     value = parameter.value
+    if isinstance(value, QuantityRange):
+        return _check_range_requirement(requirement, value, ids, port_ids)
     if isinstance(value, bool) or not isinstance(value, Quantity | int | float):
         return [
             error(
@@ -661,6 +810,65 @@ def _check_requirement(requirement: Requirement, nodes: Mapping[str, Node]) -> l
             port_ids=port_ids,
         )
     ]
+
+
+def _check_range_requirement(
+    requirement: Requirement,
+    subject_range: QuantityRange,
+    ids: tuple[str, ...],
+    port_ids: tuple[str, ...],
+) -> list[Finding]:
+    """Evaluate a requirement whose subject is a range (ADR-0011 decision 3)."""
+    req_id, subject, target = requirement.id, requirement.subject, requirement.target
+    assert target is not None
+    if subject_range.problem() is not None:
+        return [
+            info(
+                "requirement.unevaluable",
+                f"requirement {req_id}: {subject} is not a valid range",
+                *ids,
+                port_ids=port_ids,
+            )
+        ]
+    bounds = [target.value] if isinstance(target, ValueTarget) else [target.min, target.max]
+    if not all(same_dimension(subject_range.min, b) for b in bounds if b is not None):
+        return [
+            error(
+                "requirement.dimension_mismatch",
+                f"requirement {req_id}: {subject} is {subject_range}, which cannot be "
+                f"compared with {target}",
+                *ids,
+                port_ids=port_ids,
+            )
+        ]
+    if _range_meets(subject_range, target):
+        return []
+    return [
+        warning(
+            "requirement.unmet",
+            f"requirement {req_id}: {subject} is {subject_range}, target {target}",
+            *ids,
+            port_ids=port_ids,
+        )
+    ]
+
+
+def _range_meets(subject: QuantityRange, target: ValueTarget | RangeTarget) -> bool:
+    """A range target must contain the subject range; ``lt``/``le`` compare its max,
+    ``gt``/``ge`` its min, and ``eq`` needs both bounds equal to the target."""
+    if isinstance(target, RangeTarget):
+        return (
+            target.min is None
+            or _meets(subject.min, ValueTarget(value=target.min, comparison="ge"))
+        ) and (
+            target.max is None
+            or _meets(subject.max, ValueTarget(value=target.max, comparison="le"))
+        )
+    if target.comparison in ("lt", "le"):
+        return _meets(subject.max, target)
+    if target.comparison in ("gt", "ge"):
+        return _meets(subject.min, target)
+    return _meets(subject.min, target) and _meets(subject.max, target)
 
 
 def _meets(quantity: Quantity, target: ValueTarget | RangeTarget) -> bool:

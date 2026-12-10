@@ -16,15 +16,43 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.ids import require_prefix
-from vibecreate.core.model.units import Quantity
+from vibecreate.core.model.units import Quantity, same_dimension
 
 Source = Literal["user", "ai", "pack"]
 Status = Literal["proposed", "auto_checked", "approved", "verified"]
 Domain = Literal["mechanical", "electrical", "data"]
 Comparison = Literal["lt", "le", "eq", "ge", "gt"]
 
-ParameterValue = Quantity | bool | int | float | str
-"""A parameter value: a quantity with units, or a plain bool, number or string.
+
+class QuantityRange(BaseModel):
+    """A closed range of quantities, ``min..max``: for example a commanded travel.
+
+    Both bounds are required. They must have the same dimension and ``min <= max``
+    (compared through pint); a range that breaks this still parses, so that validation
+    can report it as ``parameter.range_invalid`` (see :meth:`problem`). JSON:
+    ``{"min": {"value": .., "unit": ..}, "max": {...}}``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    min: Quantity
+    max: Quantity
+
+    def problem(self) -> str | None:
+        """Why this range is invalid, or None if it is valid."""
+        if not same_dimension(self.min, self.max):
+            return f"{self.min} and {self.max} have different dimensions"
+        if self.min.to_pint() > self.max.to_pint():
+            return f"min {self.min} is greater than max {self.max}"
+        return None
+
+    def __str__(self) -> str:
+        return f"{self.min}..{self.max}"
+
+
+ParameterValue = Quantity | QuantityRange | bool | int | float | str
+"""A parameter value: a quantity with units, a range of quantities, or a plain bool,
+number or string.
 
 Plain numbers are for dimensionless values (counts, ratios); physical values must be
 quantities.
@@ -200,13 +228,37 @@ class Connection(NodeBase):
     connection_type: str
 
 
+class NetMember(BaseModel):
+    """One port on a net and, if the net type declares roles, the role it plays there.
+
+    Role names are local to the net type and registered with it (ADR-0009).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    port_id: str
+    role: str | None = None
+
+
 class Net(NodeBase):
     """A typed link between two or more ports, such as a bus or a power rail."""
 
     type: Literal["net"] = "net"
     net_type: str
-    members: tuple[str, ...] = Field(min_length=2)
-    """Port IDs."""
+    members: tuple[NetMember, ...] = Field(min_length=2)
+
+    @property
+    def port_ids(self) -> tuple[str, ...]:
+        """The member port IDs, in member order."""
+        return tuple(m.port_id for m in self.members)
+
+    def ports_with_role(self, role: str) -> tuple[str, ...]:
+        """The IDs of the member ports that play ``role``, in member order."""
+        return tuple(m.port_id for m in self.members if m.role == role)
+
+    def role_of(self, port_id: str) -> str | None:
+        """The role of member port ``port_id`` (None if it has none or is not a member)."""
+        return next((m.role for m in self.members if m.port_id == port_id), None)
 
 
 class Constraint(NodeBase):

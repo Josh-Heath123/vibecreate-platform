@@ -6,8 +6,8 @@ prefix.
 
 A GPIO pin (``electrical.gpio``) has no direction of its own: what it is used for comes
 from what it is wired to. Wired to a PWM input it drives a PWM signal; wired to a digital
-input it drives a digital output; named as ``sda`` or ``scl`` of an I2C bus net it is an
-open-drain bus line. Its capabilities (from the board file) say what it can do.
+input it drives a digital output; a member of an I2C bus net with the ``sda`` or ``scl``
+role is an open-drain bus line. Its capabilities (from the board file) say what it can do.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from vibecreate.core.model.units import Quantity, ureg
 from vibecreate.core.packs.registry import (
     ConnectionContext,
     NetContext,
+    NetRoleSpec,
     PackRegistrar,
     PropertySpec,
 )
@@ -45,8 +46,20 @@ I2C_BUS = "electrical.i2c_bus"
 POWER_RAIL = "electrical.power_rail"
 GROUND_NET = "electrical.ground_net"
 
-I2C_LINES = ("sda", "scl")
-"""Parameters of an I2C bus net: the IDs of the member GPIO ports used as SDA and SCL."""
+SDA, SCL, TARGET = "sda", "scl", "target"
+I2C_LINES = (SDA, SCL)
+"""The roles of the GPIO members of an I2C bus net: its data and clock lines."""
+I2C_ROLES: dict[str, NetRoleSpec] = {
+    # One controller pin pair per bus: the bus needs exactly one SDA and one SCL GPIO.
+    SDA: NetRoleSpec(
+        port_types=frozenset({GPIO}), min_members=1, max_members=1, description="data line"
+    ),
+    SCL: NetRoleSpec(
+        port_types=frozenset({GPIO}), min_members=1, max_members=1, description="clock line"
+    ),
+    TARGET: NetRoleSpec(port_types=frozenset({I2C_TARGET}), description="a device on the bus"),
+}
+"""Roles on an ``electrical.i2c_bus`` net (ADR-0009)."""
 
 
 def _quantity(dimension: str, description: str = "", required: bool = True) -> PropertySpec:
@@ -99,6 +112,12 @@ PORT_TYPES: dict[str, dict[str, PropertySpec]] = {
         "protocol": PropertySpec(
             kind="string", required=False, description="signal convention, e.g. 'servo'"
         ),
+        "command_range": PropertySpec(
+            kind="range",
+            dimension="angle",
+            required=False,
+            description="commanded range: the angles the input will be driven across",
+        ),
     },
     DIGITAL_INPUT: {"five_volt_only": FLAG},
     POWER_OUTPUT: {"voltage": VOLTAGE, "max_current": CURRENT},
@@ -133,7 +152,7 @@ def register_kinds(pack: PackRegistrar) -> None:
     for port_type, properties in PORT_TYPES.items():
         pack.port_type(port_type, "electrical", properties, MAX_CONNECTIONS.get(port_type))
     pack.connection_type(WIRE, ["electrical"])
-    pack.net_type(I2C_BUS, [GPIO, I2C_TARGET], validator=i2c_bus)
+    pack.net_type(I2C_BUS, [GPIO, I2C_TARGET], validator=i2c_bus, roles=I2C_ROLES)
     pack.net_type(POWER_RAIL, [POWER_OUTPUT, POWER_INPUT], validator=supply_current_budget)
     pack.net_type(GROUND_NET, [GROUND])
     pack.compatibility_rule(POWER_OUTPUT, POWER_INPUT, voltage_range)
@@ -211,50 +230,26 @@ def gpio_output(ctx: ConnectionContext) -> list[Finding]:
 
 
 def i2c_bus(ctx: NetContext) -> list[Finding]:
-    """SDA and SCL are output-capable GPIO members; target addresses are unique."""
+    """The SDA and SCL members are output-capable GPIOs; target addresses are unique.
+
+    That there is exactly one ``sda`` and one ``scl`` GPIO, and that every other member is
+    a ``target``, is checked by core from :data:`I2C_ROLES` before this runs.
+    """
     return [*_i2c_lines(ctx), *_unique_addresses(ctx)]
 
 
 def _i2c_lines(ctx: NetContext) -> list[Finding]:
-    gpios = {m.port.id: m for m in ctx.members if m.port.port_type == GPIO}
-    findings: list[Finding] = []
-    named: list[str] = []
-    for line in I2C_LINES:
-        parameter = ctx.net.parameters.get(line)
-        port_id = parameter.value if parameter else None
-        member = gpios.get(port_id) if isinstance(port_id, str) else None
-        if member is None:
-            findings.append(
-                error(
-                    "electronics.i2c_pins_missing",
-                    f"I2C bus {ctx.net.id} needs {line!r} naming one of its GPIO members",
-                )
-            )
-            continue
-        named.append(member.port.id)
-        if flag(member.port, "input_only") or not flag(member.port, "digital_out"):
-            findings.append(
-                error(
-                    "electronics.i2c_pin_not_capable",
-                    f"{member.port.name or member.port.id} cannot be I2C {line.upper()}",
-                    member.component.id,
-                    port_ids=(member.port.id,),
-                )
-            )
-    if len(named) == 2 and named[0] == named[1]:
-        findings.append(
-            error("electronics.i2c_pins_missing", f"I2C bus {ctx.net.id}: SDA and SCL are one pin")
+    return [
+        error(
+            "electronics.i2c_pin_not_capable",
+            f"{member.port.name or member.port.id} cannot be I2C {line.upper()}",
+            member.component.id,
+            port_ids=(member.port.id,),
         )
-    extra = sorted(set(gpios) - set(named))
-    if extra and len(named) == 2:
-        findings.append(
-            error(
-                "electronics.i2c_unexpected_pin",
-                f"I2C bus {ctx.net.id} has GPIO members that are neither SDA nor SCL",
-                port_ids=extra,
-            )
-        )
-    return findings
+        for line in I2C_LINES
+        for member in ctx.members_with_role(line)
+        if flag(member.port, "input_only") or not flag(member.port, "digital_out")
+    ]
 
 
 def _unique_addresses(ctx: NetContext) -> list[Finding]:

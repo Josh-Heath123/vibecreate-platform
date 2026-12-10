@@ -35,7 +35,7 @@ sensor's measuring range, a motor driver's commanded speed range.
 ## Consequences
 - R3's `rest_angle` workaround is removed; its pan and tilt requirements take the servos'
   `command_range` as subject.
-- `diff`/`describe` render ranges as `20 degree..160 degree`.
+- `diff`/`describe` render ranges as `20 deg..160 deg` (the abbreviated unit text every quantity uses).
 - Change impact treats a range like any port property (it can be named in
   `coupled_properties`).
 - ADR-0010 relies on this type for travel ranges.

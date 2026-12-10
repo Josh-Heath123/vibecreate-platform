@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from vibecreate.core.model.edges import Edge
 from vibecreate.core.model.ids import require_prefix
-from vibecreate.core.model.nodes import Component, Net, Node, Port, Process, Source
+from vibecreate.core.model.nodes import Component, Net, NetMember, Node, Port, Process, Source
 from vibecreate.core.model.project import ProjectVersion, validate
 from vibecreate.core.packs.registry import PackRegistry
 from vibecreate.core.validation.findings import Finding, error, info
@@ -61,6 +61,21 @@ class AddEdge(BaseModel):
     reason: str
 
 
+class UpdateEdge(BaseModel):
+    """Replace the non-identity fields of an existing edge, found by its ID.
+
+    ``edge`` must have the same ``type``, ``source`` and ``target`` as the edge it
+    replaces (changing those is a remove and an add); today the only other field is
+    ``input_version``. An update equal to the current edge is a ``change.noop``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    op: Literal["update_edge"] = "update_edge"
+    edge: Edge
+    reason: str
+
+
 class RemoveEdge(BaseModel):
     """Remove an existing edge."""
 
@@ -72,7 +87,8 @@ class RemoveEdge(BaseModel):
 
 
 Operation = Annotated[
-    AddNode | UpdateNode | RemoveNode | AddEdge | RemoveEdge, Field(discriminator="op")
+    AddNode | UpdateNode | RemoveNode | AddEdge | UpdateEdge | RemoveEdge,
+    Field(discriminator="op"),
 ]
 
 
@@ -144,9 +160,11 @@ def apply_change_set(
 
     Operations are applied in order, and ``created_in``/``updated_in`` are stamped (AddNode:
     both are the new version; UpdateNode: ``created_in`` is kept from the old node). An
-    UpdateNode equal to the current node (ignoring the stamps) is skipped with a
-    ``change.noop`` info finding, so it marks nothing stale; if every operation is a
-    no-op, the input version is returned unchanged. The
+    UpdateNode equal to the current node (ignoring the stamps), or an UpdateEdge equal to
+    the current edge, is skipped with a ``change.noop`` info finding, so it marks nothing
+    stale; if every operation is a no-op, the input version is returned unchanged. An
+    UpdateEdge that changes an edge's type, source or target fails with
+    ``change.edge_identity_changed``. The
     resulting version (``version.version + 1``) is validated in full and compared with the
     findings of ``version``: the change set is rejected only if it adds an error that was
     not already present. A failing operation (for example adding an existing ID) always
@@ -192,6 +210,23 @@ def apply_change_set(
                 failures.append(error("change.id_exists", f"{where}: {op.edge.id} exists"))
             else:
                 edges[op.edge.id] = op.edge
+        elif isinstance(op, UpdateEdge):
+            old_edge = edges.get(op.edge.id)
+            if old_edge is None:
+                failures.append(error("change.edge_missing", f"{where}: no edge {op.edge.id}"))
+            elif _edge_identity(old_edge) != _edge_identity(op.edge):
+                failures.append(
+                    error(
+                        "change.edge_identity_changed",
+                        f"{where}: {op.edge.id} is {_identity_text(old_edge)}; its type, "
+                        "source and target cannot change (remove it and add a new edge)",
+                        op.edge.id,
+                    )
+                )
+            elif old_edge == op.edge:
+                noops.append(info("change.noop", f"{where}: {op.edge.id} is unchanged", op.edge.id))
+            else:
+                edges[op.edge.id] = op.edge
         elif edges.pop(op.edge_id, None) is None:
             failures.append(error("change.edge_missing", f"{where}: no edge {op.edge_id}"))
 
@@ -225,6 +260,14 @@ def apply_change_set(
     )
 
 
+def _edge_identity(edge: Edge) -> tuple[str, str, str]:
+    return (edge.type, edge.source, edge.target)
+
+
+def _identity_text(edge: Edge) -> str:
+    return f"{edge.source} -{edge.type}-> {edge.target}"
+
+
 def _stamped(node: Node, created_in: int, updated_in: int) -> Node:
     return node.model_copy(update={"created_in": created_in, "updated_in": updated_in})
 
@@ -250,7 +293,7 @@ def _check_removals(
         if isinstance(old, Component):
             ports = {p.id for p in old.ports}
             connected = [c.id for c in after.connections() if {c.port_a, c.port_b} & ports]
-            connected += [n.id for n in after.nets() if set(n.members) & ports]
+            connected += [n.id for n in after.nets() if set(n.port_ids) & ports]
             if connected:
                 findings.append(
                     error(
@@ -266,8 +309,10 @@ def _check_removals(
 
 # --- Structured diff -------------------------------------------------------------------
 
-_UNDIFFED_FIELDS = frozenset({"id", "type", "created_in", "updated_in", "parameters", "ports"})
-"""Node fields diffed specially (parameters, ports) or not at all."""
+_UNDIFFED_FIELDS = frozenset(
+    {"id", "type", "created_in", "updated_in", "parameters", "ports", "members"}
+)
+"""Node fields diffed specially (parameters, ports, net members) or not at all."""
 
 
 class ValueChange(BaseModel):
@@ -276,7 +321,10 @@ class ValueChange(BaseModel):
     ``path`` locates the value in its node or edge: ``("name",)`` for a field,
     ``("parameters", "<name>")``, ``("ports", "<port id>")`` for an added or removed
     port, ``("ports", "<port id>", "<field>")`` and
-    ``("ports", "<port id>", "properties", "<name>")``.
+    ``("ports", "<port id>", "properties", "<name>")``; for a net,
+    ``("members", "<port id>")`` for an added or removed member,
+    ``("members", "<port id>", "role")`` for a changed role and ``("members",)`` when only
+    the order of the members changed.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -289,6 +337,8 @@ class ValueChange(BaseModel):
         """The path as text: ``prt_x.size`` for a port property, otherwise dotted."""
         if self.path[0] == "ports":
             return ".".join(p for p in self.path[1:] if p != "properties")
+        if self.path[0] == "members" and len(self.path) > 1:
+            return f"members[{self.path[1]}]" + "".join(f".{p}" for p in self.path[2:])
         return ".".join(self.path)
 
 
@@ -378,7 +428,27 @@ def node_changes(old: Node, new: Node) -> tuple[ValueChange, ...]:
         changes += _mapping_changes(
             old_port.properties, new_port.properties, ("ports", port_id, "properties")
         )
+    if isinstance(old, Net) and isinstance(new, Net):
+        changes += _member_changes(old.members, new.members)
     return tuple(changes)
+
+
+def _member_changes(old: tuple[NetMember, ...], new: tuple[NetMember, ...]) -> list[ValueChange]:
+    """Members added or removed and roles changed, by port ID; else a change of order."""
+    if old == new:
+        return []
+    old_by_port = {m.port_id: m for m in old}
+    new_by_port = {m.port_id: m for m in new}
+    changes: list[ValueChange] = []
+    for port_id in [*old_by_port, *(p for p in new_by_port if p not in old_by_port)]:
+        before, after = old_by_port.get(port_id), new_by_port.get(port_id)
+        if before is None or after is None:
+            changes.append(ValueChange(path=("members", port_id), before=before, after=after))
+        elif before.role != after.role:
+            changes.append(
+                ValueChange(path=("members", port_id, "role"), before=before.role, after=after.role)
+            )
+    return changes or [ValueChange(path=("members",), before=old, after=new)]
 
 
 def _field_changes(
@@ -418,7 +488,8 @@ def describe(change_set: ChangeSet, before: ProjectVersion) -> str:
 
     One line per operation: ``+`` adds, ``~`` updates and ``-`` removes, ending with the
     operation's reason. An update is followed by one indented line per changed value,
-    for example ``  ~ cmp_x.prt_x_1.size: M2.5 -> M3``.
+    for example ``  ~ cmp_x.prt_x_1.size: M2.5 -> M3``, or for an edge
+    ``  ~ art_x -generated_from-> cmp_x.input_version: 4 -> 7``.
     """
     nodes: dict[str, Node] = before.nodes_by_id()
     edges: dict[str, Edge] = {e.id: e for e in before.edges}
@@ -445,6 +516,18 @@ def describe(change_set: ChangeSet, before: ProjectVersion) -> str:
         elif isinstance(op, AddEdge):
             line = f"+ {_edge_label(op.edge, nodes)}"
             edges[op.edge.id] = op.edge
+        elif isinstance(op, UpdateEdge):
+            old_edge = edges.get(op.edge.id)
+            line = f"~ {_edge_label(op.edge, nodes)}"
+            if old_edge is None:
+                details = ["  (not found)"]
+            else:
+                details = [
+                    f"  ~ {_identity_text(old_edge)}.{c.label()}: "
+                    f"{_value(c.before)} -> {_value(c.after)}"
+                    for c in _field_changes(old_edge, op.edge, {"id"})
+                ] or ["  (no changes)"]
+            edges[op.edge.id] = op.edge
         else:
             old_edge = edges.get(op.edge_id)
             line = f"- {_edge_label(old_edge, nodes) if old_edge else op.edge_id + ' (not found)'}"
@@ -458,6 +541,8 @@ def _value(value: object) -> str:
         return "(none)"
     if isinstance(value, Port):
         return f"port {value.id} ({value.port_type})"
+    if isinstance(value, NetMember):
+        return value.port_id if value.role is None else f"{value.port_id} as {value.role}"
     if isinstance(value, tuple | frozenset):
         return "[" + ", ".join(_value(v) for v in value) + "]"
     return str(value)

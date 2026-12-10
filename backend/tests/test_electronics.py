@@ -10,7 +10,8 @@ import pytest
 from fixtures import fixture_pack
 from fixtures.builders import connection, params, port
 from fixtures.wiring import PAN_SIGNAL, apply_update, move_wire, net
-from vibecreate.core.model.nodes import Component, Parameter
+from vibecreate.core.model.changes import ChangeSet, UpdateNode, apply_change_set, describe
+from vibecreate.core.model.nodes import Component, Net, NetMember, Parameter
 from vibecreate.core.model.project import ProjectVersion, validate
 from vibecreate.core.packs.registry import PackRegistry
 from vibecreate.packs import electronics, fdm, firmware, mechanical
@@ -207,37 +208,48 @@ def test_boards_are_configurable(tmp_path: Path, r3: ProjectVersion) -> None:
 # --- I2C bus (R2: SDA on GPIO 21, SCL on GPIO 22) --------------------------------------
 
 
-def test_r2_bus_has_sda_and_scl(r2: ProjectVersion) -> None:
+def test_r2_bus_has_sda_and_scl_roles(r2: ProjectVersion) -> None:
     bus = net(r2, "net_i2c")
 
-    assert {k: v.value for k, v in bus.parameters.items()} == {
-        "sda": "prt_mcu_gpio_21",
-        "scl": "prt_mcu_gpio_22",
-    }
+    assert bus.ports_with_role("sda") == ("prt_mcu_gpio_21",)
+    assert bus.ports_with_role("scl") == ("prt_mcu_gpio_22",)
+    assert bus.ports_with_role("target") == ("prt_sensor_i2c", "prt_rtc_i2c", "prt_display_i2c")
+    assert dict(bus.parameters) == {}  # no port IDs stored as values any more
+
+
+def with_roles(bus: Net, **roles: str | None) -> Net:
+    """``bus`` with the roles of some members changed (None: no role)."""
+    members = tuple(
+        NetMember(port_id=m.port_id, role=roles[m.port_id]) if m.port_id in roles else m
+        for m in bus.members
+    )
+    return bus.model_copy(update={"members": members})
 
 
 def test_i2c_bus_needs_sda_and_scl(r2: ProjectVersion, registry: PackRegistry) -> None:
     bus = net(r2, "net_i2c")
-    no_scl = bus.model_copy(update={"parameters": params(sda="prt_mcu_gpio_21")})
-    not_a_member = bus.model_copy(
-        update={"parameters": params(sda="prt_mcu_gpio_21", scl="prt_mcu_gpio_23")}
-    )
+    no_scl = bus.model_copy(update={"members": tuple(m for m in bus.members if m.role != "scl")})
+    two_sda = with_roles(bus, prt_mcu_gpio_22="sda")
 
-    assert codes(apply_update(r2, registry, no_scl).new_errors) == ["electronics.i2c_pins_missing"]
-    assert codes(apply_update(r2, registry, not_a_member).new_errors) == [
-        "electronics.i2c_pins_missing"
+    findings = apply_update(r2, registry, no_scl).new_errors
+
+    assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
+        ("net.role_count", ("net_i2c",), ())
+    ]
+    assert "'scl'" in findings[0].message
+    assert [(f.code, f.port_ids) for f in apply_update(r2, registry, two_sda).new_errors] == [
+        ("net.role_count", ("prt_mcu_gpio_21", "prt_mcu_gpio_22")),
+        ("net.role_count", ()),
     ]
 
 
 def test_i2c_lines_need_output_capable_pins(r2: ProjectVersion, registry: PackRegistry) -> None:
     bus = net(r2, "net_i2c")
-    members = tuple("prt_mcu_gpio_34" if m == "prt_mcu_gpio_22" else m for m in bus.members)
-    on_input_only = bus.model_copy(
-        update={
-            "members": members,
-            "parameters": params(sda="prt_mcu_gpio_21", scl="prt_mcu_gpio_34"),
-        }
+    members = tuple(
+        NetMember(port_id="prt_mcu_gpio_34", role="scl") if m.port_id == "prt_mcu_gpio_22" else m
+        for m in bus.members
     )
+    on_input_only = bus.model_copy(update={"members": members})
 
     findings = apply_update(r2, registry, on_input_only).new_errors
 
@@ -248,10 +260,44 @@ def test_i2c_lines_need_output_capable_pins(r2: ProjectVersion, registry: PackRe
 
 def test_i2c_bus_rejects_other_gpio_members(r2: ProjectVersion, registry: PackRegistry) -> None:
     bus = net(r2, "net_i2c")
-    extra = bus.model_copy(update={"members": (*bus.members, "prt_mcu_gpio_23")})
-    same = bus.model_copy(
-        update={"parameters": params(sda="prt_mcu_gpio_21", scl="prt_mcu_gpio_21")}
+    no_role = bus.model_copy(
+        update={"members": (*bus.members, NetMember(port_id="prt_mcu_gpio_23"))}
+    )
+    as_target = bus.model_copy(
+        update={"members": (*bus.members, NetMember(port_id="prt_mcu_gpio_23", role="target"))}
+    )
+    unknown = with_roles(bus, prt_sensor_i2c="power")
+
+    assert [(f.code, f.port_ids) for f in apply_update(r2, registry, no_role).new_errors] == [
+        ("net.role_missing", ("prt_mcu_gpio_23",))
+    ]
+    assert [(f.code, f.port_ids) for f in apply_update(r2, registry, as_target).new_errors] == [
+        ("net.role_port_type", ("prt_mcu_gpio_23",))
+    ]
+    assert [(f.code, f.port_ids) for f in apply_update(r2, registry, unknown).new_errors] == [
+        ("net.role_unknown", ("prt_sensor_i2c",))
+    ]
+
+
+def test_a_role_change_on_the_r2_bus_is_described(
+    r2: ProjectVersion, registry: PackRegistry
+) -> None:
+    bus = net(r2, "net_i2c")
+    swapped = with_roles(bus, prt_mcu_gpio_21="scl", prt_mcu_gpio_22="sda")
+    change_set = ChangeSet(
+        id="cs_swap_i2c_lines",
+        author="user",
+        summary="Swap SDA and SCL",
+        operations=(UpdateNode(node=swapped, reason="the board silkscreen had them swapped"),),
     )
 
-    assert codes(apply_update(r2, registry, extra).new_errors) == ["electronics.i2c_unexpected_pin"]
-    assert "electronics.i2c_pins_missing" in codes(apply_update(r2, registry, same).new_errors)
+    text = describe(change_set, r2)
+    result = apply_change_set(r2, change_set, registry)
+
+    assert text.splitlines() == [
+        '~ Net net_i2c "I2C bus" (electrical.i2c_bus) -- the board silkscreen had them swapped',
+        "  ~ net_i2c.members[prt_mcu_gpio_21].role: sda -> scl",
+        "  ~ net_i2c.members[prt_mcu_gpio_22].role: scl -> sda",
+    ]
+    assert result.version is not None
+    assert net(result.version, "net_i2c").updated_in == result.version.version

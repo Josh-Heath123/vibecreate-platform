@@ -27,7 +27,8 @@ string, and nothing stops the parameter from naming a port that is not a member.
    - member's port type not allowed for its role: `net.role_port_type` (error)
    - member count for a role outside `min_members..max_members`: `net.role_count` (error,
      names the net and the role's member ports)
-   All name the net node and the offending port ids.
+   All name the net node and the offending port ids. If any role finding is raised, the
+   net type's validator is skipped for that net, so validators can rely on valid roles.
 4. **`NetContext` exposes roles**: `members_with_role(role) -> tuple[(component, port, spec)]`
    and `role_of(port_id)`. Net validators and generators use these instead of net parameters.
 5. **Diff and describe** show member role changes, for example

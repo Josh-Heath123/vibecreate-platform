@@ -12,8 +12,9 @@ from fixtures.builders import q
 from fixtures.fake_cad import fake_cad, leaky_cad
 from fixtures.generation import artefacts, generate, update, use_profile
 from fixtures.r1_enclosure import build_r1
+from fixtures.wiring import apply_update
 from vibecreate.core.jobs.runner import FakeJobRunner
-from vibecreate.core.model.nodes import Parameter
+from vibecreate.core.model.nodes import Parameter, Process
 from vibecreate.core.model.project import ProjectVersion, validate
 from vibecreate.core.packs.registry import PackRegistry
 from vibecreate.core.storage import LocalArtefactStore
@@ -217,10 +218,36 @@ def test_unknown_and_missing_profiles(r1: ProjectVersion, registry: PackRegistry
     findings = validate(version, registry)
 
     assert [(f.severity, f.code, f.node_ids) for f in findings] == [
+        ("error", "process.missing_value", ("prc_print_lid",)),
         ("error", "fdm.unknown_profile", ("prc_print_base",)),
-        ("warning", "fdm.profile_missing", ("prc_print_lid",)),
     ]
-    assert "known: generic_bedslinger_220, generic_small_180" in findings[0].message
+    assert "known: generic_bedslinger_220, generic_small_180" in findings[1].message
+
+
+def test_a_print_process_without_a_profile_is_rejected_by_its_parameter_spec(
+    r1: ProjectVersion, registry: PackRegistry
+) -> None:
+    process = r1.node("prc_print_lid")
+    assert isinstance(process, Process)
+    spec = registry.process_kind("fdm.print")
+    assert spec is not None and spec.parameters["printer_profile"].required
+    unnamed = process.model_copy(
+        update={
+            "parameters": {k: v for k, v in process.parameters.items() if k != "printer_profile"}
+        }
+    )
+
+    result = apply_update(r1, registry, unnamed)
+
+    assert [(f.code, f.node_ids) for f in result.new_errors] == [
+        ("process.missing_value", ("prc_print_lid",))
+    ]
+    wrong_type = process.model_copy(
+        update={"parameters": {**process.parameters, "layer_height": Parameter(value=0.2)}}
+    )
+    assert [f.code for f in apply_update(r1, registry, wrong_type).new_errors] == [
+        "process.value_type"
+    ]
 
 
 def test_artefacts_of_parts_not_printed_are_not_checked(

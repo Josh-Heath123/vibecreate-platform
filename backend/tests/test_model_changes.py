@@ -3,7 +3,7 @@ import random
 import pytest
 
 from fixtures import fixture_pack
-from fixtures.builders import connection, edge, params, port, q
+from fixtures.builders import connection, edge, members, params, port, q
 from fixtures.r1_enclosure import build_r1
 from vibecreate.core.model.changes import (
     AddEdge,
@@ -29,6 +29,7 @@ from vibecreate.core.model.nodes import (
     Decision,
     Function,
     Net,
+    NetMember,
     Parameter,
     Port,
     Requirement,
@@ -416,7 +417,7 @@ def upgrade_pan_servo(r3: ProjectVersion) -> ChangeSet:
     upgraded = servo.model_copy(
         update={
             "name": "Pan servo (metal gear)",
-            "parameters": params(stall_torque=q(0.4, "N*m"), rest_angle=q(90, "degree")),
+            "parameters": params(stall_torque=q(0.4, "N*m")),
         }
     )
     torque_test = TestNode(
@@ -542,7 +543,9 @@ def test_net_membership_does_not_count_toward_max_connections(
         r2,
         change(
             UpdateNode(
-                node=rail.model_copy(update={"members": (*rail.members, "prt_sd_card_spi")}),
+                node=rail.model_copy(
+                    update={"members": (*rail.members, NetMember(port_id="prt_sd_card_spi"))}
+                ),
                 reason="x",
             )
         ),
@@ -557,15 +560,18 @@ def test_rejects_a_port_in_two_nets(r2: ProjectVersion, registry: PackRegistry) 
         id="net_i2c_2",
         name="second bus",
         net_type="electrical.i2c_bus",
-        members=("prt_sensor_i2c", "prt_rtc_i2c"),
+        members=(
+            NetMember(port_id="prt_sensor_i2c", role="target"),
+            NetMember(port_id="prt_rtc_i2c", role="target"),
+        ),
     )
 
     findings = rejected(r2, change(AddNode(node=second_bus, reason="split bus")), registry)
 
     assert [(f.code, f.node_ids, f.port_ids) for f in findings] == [
-        # The electronics pack's bus validator: the second bus has no SDA and SCL pins.
-        ("electronics.i2c_pins_missing", ("net_i2c_2",), ()),
-        ("electronics.i2c_pins_missing", ("net_i2c_2",), ()),
+        # The electronics pack's bus roles: the second bus has no SDA and SCL pins.
+        ("net.role_count", ("net_i2c_2",), ()),
+        ("net.role_count", ("net_i2c_2",), ()),
         ("port.multiple_nets", ("cmp_sensor", "net_i2c", "net_i2c_2"), ("prt_sensor_i2c",)),
         ("port.multiple_nets", ("cmp_rtc", "net_i2c", "net_i2c_2"), ("prt_rtc_i2c",)),
     ]
@@ -578,7 +584,7 @@ def test_rejects_a_port_type_that_is_not_a_net_member_type(
         id="net_wrong",
         name="x",
         net_type="electrical.i2c_bus",
-        members=("prt_mcu_spi", "prt_display_bezel"),
+        members=members("prt_mcu_spi", "prt_display_bezel"),
     )
 
     findings = rejected(r2, change(AddNode(node=bus, reason="oops")), registry)
@@ -586,6 +592,10 @@ def test_rejects_a_port_type_that_is_not_a_net_member_type(
     assert [(f.code, f.port_ids) for f in findings] == [
         ("net.member_type_not_allowed", ("prt_mcu_spi",)),
         ("net.member_type_not_allowed", ("prt_display_bezel",)),
+        # An I2C bus declares roles, so its members need them, and it needs SDA and SCL.
+        ("net.role_missing", ("prt_mcu_spi", "prt_display_bezel")),
+        ("net.role_count", ()),
+        ("net.role_count", ()),
     ]
 
 
@@ -594,7 +604,7 @@ def test_net_structure_findings(r2: ProjectVersion, registry: PackRegistry) -> N
         id="net_odd",
         name="x",
         net_type="electrical.can_bus",
-        members=("prt_missing", "prt_missing"),
+        members=members("prt_missing", "prt_missing"),
     )
 
     findings = rejected(r2, change(AddNode(node=bus, reason="oops")), registry)
@@ -826,7 +836,7 @@ def test_a_crashing_net_validator_becomes_a_finding(r2: ProjectVersion) -> None:
         id="net_api",
         name="api",
         net_type="api_bus",
-        members=("prt_firmware_api", "prt_firmware_api_2"),
+        members=members("prt_firmware_api", "prt_firmware_api_2"),
     )
     firmware = component(r2, "cmp_firmware")
     firmware = firmware.model_copy(
@@ -948,9 +958,7 @@ def test_diff_covers_fields_parameters_ports_and_edges(r3: ProjectVersion) -> No
     changed = servo.model_copy(
         update={
             "description": "metal gear",
-            "parameters": params(
-                stall_torque=q(0.25, "N*m"), rest_angle=q(90, "degree"), mass=q(9, "g")
-            ),
+            "parameters": params(stall_torque=q(0.25, "N*m"), mass=q(9, "g")),
             "ports": (
                 *servo.ports[1:],
                 servo.ports[0].model_copy(update={"name": "spline"}),

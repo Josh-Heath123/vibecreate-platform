@@ -1,7 +1,8 @@
 """R2: a USB-powered temperature and humidity data logger with a web dashboard.
 
 Built from an empty project through change sets only. The sensor, RTC and display share
-one I2C bus (a Net on GPIO 21 and 22; addresses are port properties); the SD card is
+one I2C bus (a Net whose members have roles: GPIO 21 is ``sda``, GPIO 22 ``scl`` and
+each device a ``target``; addresses are port properties); the SD card is
 on SPI. A USB 5 V
 supply feeds a 3.3 V regulator, and both rails are Nets, as is ground.
 """
@@ -24,6 +25,7 @@ from vibecreate.core.model.nodes import (
     Component,
     Function,
     Instruction,
+    NetMember,
     Node,
     Port,
     Process,
@@ -275,10 +277,10 @@ def _links() -> ChangeSet:
         net(
             "net_i2c",
             "electrical.i2c_bus",
-            *I2C_PINS.values(),
-            *(f"prt_{d}_i2c" for d in I2C_DEVICES),
+            *(NetMember(port_id=p, role=role) for role, p in I2C_PINS.items()),
+            *(NetMember(port_id=f"prt_{d}_i2c", role="target") for d in I2C_DEVICES),
             name="I2C bus",
-        ).model_copy(update={"parameters": params(**I2C_PINS)}),
+        ),
         net(
             "net_5v",
             "electrical.power_rail",

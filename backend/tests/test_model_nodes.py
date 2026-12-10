@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
+from fixtures.builders import members
 from vibecreate.core.model.frozen import FrozenDict
 from vibecreate.core.model.nodes import (
     NODE_CLASSES,
@@ -44,7 +45,7 @@ def test_node_id_must_carry_its_type_prefix() -> None:
     with pytest.raises(ValidationError, match="not a valid port ID"):
         Port(id="cmp_a", name="p", port_type="x.y")
     with pytest.raises(ValidationError, match="not a valid net ID"):
-        Net(id="con_a", name="n", net_type="bus", members=("prt_a", "prt_b"))
+        Net(id="con_a", name="n", net_type="bus", members=members("prt_a", "prt_b"))
 
 
 def test_v0_2_removed_fields_are_gone() -> None:
@@ -60,7 +61,7 @@ def test_v0_2_removed_fields_are_gone() -> None:
 
 def test_net_needs_at_least_two_members() -> None:
     with pytest.raises(ValidationError, match="at least 2"):
-        Net(id="net_a", name="n", net_type="bus", members=("prt_a",))
+        Net(id="net_a", name="n", net_type="bus", members=members("prt_a"))
 
 
 def test_requirement_subject_and_target_forms() -> None:
@@ -153,7 +154,7 @@ def test_nested_mappings_and_sequences_are_immutable(r2: ProjectVersion) -> None
     parameters: Any = firmware.parameters
     properties: Any = port.properties
     ports: Any = mcu.ports
-    members: Any = bus.members
+    net_members: Any = bus.members
     nodes: Any = loaded.nodes
     edges: Any = loaded.edges
     attempts: list[Callable[[], object]] = [
@@ -165,7 +166,7 @@ def test_nested_mappings_and_sequences_are_immutable(r2: ProjectVersion) -> None
         lambda: properties.__setitem__("x", Parameter(value=1)),
         lambda: ports.__setitem__(0, port),
         lambda: ports.append(port),
-        lambda: members.__setitem__(0, "prt_x"),
+        lambda: net_members.__setitem__(0, "prt_x"),
         lambda: nodes.__setitem__(0, mcu),
         lambda: edges.__delitem__(0),
         lambda: setattr(parameters, "_data", {}),

@@ -3,7 +3,7 @@
 A :class:`PeripheralTemplate` is the C++ for one peripheral role, as ``string.Template``
 snippets that :mod:`.sources` places into ``src/main.cpp``. ``$name`` is the
 peripheral's command or report name (lowercase), ``$NAME`` the same in uppercase for
-macros from ``pins.h`` and ``limits.h``.
+macros from ``pins.h`` and ``vc_limits.h``.
 
 Templates are keyed by role: ``servo`` for an RC servo on a PWM pin, and
 ``i2c:<device>`` for an I2C device of that type (the ``device`` property of its I2C

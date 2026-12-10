@@ -208,7 +208,7 @@ def impact(
 
 
 def _ports(link: Connection | Net) -> tuple[str, ...]:
-    return (link.port_a, link.port_b) if isinstance(link, Connection) else link.members
+    return (link.port_a, link.port_b) if isinstance(link, Connection) else link.port_ids
 
 
 def is_artefact_stale(version: ProjectVersion, artefact_id: str) -> bool:

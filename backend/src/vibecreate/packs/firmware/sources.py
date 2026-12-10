@@ -4,7 +4,7 @@ The project::
 
     platformio.ini              esp32 env (from the MCU's board) and a native test env
     include/pins.h              pin numbers and I2C addresses, from the model
-    include/limits.h            servo ranges from the requirements, report interval
+    include/vc_limits.h         servo ranges from the commanded ranges, report interval
     src/main.cpp                peripheral templates placed in the main template
     lib/control/src/control.*   parser, line buffer and clamp (no Arduino; host-tested)
     test/test_control/test_main.cpp   Unity tests, with the model's limits as literals
@@ -13,8 +13,8 @@ Every number in the C++ comes from the model; none is written by hand. Output is
 function of the inputs, and :func:`source_archive` is deterministic (sorted entries,
 fixed times, owner and modes), so the same model version gives the same archive hash.
 
-``include/limits.h`` shadows the C library header of that name for the project, so it
-first pulls in the system one with ``#include_next``.
+Generated headers carry a ``vc_`` prefix where a plain name could shadow a header of the
+C/C++ library or the framework (``include/`` is on the compiler's include path).
 """
 
 from __future__ import annotations
@@ -68,18 +68,15 @@ def pins_h(inputs: FirmwareInputs) -> str:
 
 
 def limits_h(inputs: FirmwareInputs) -> str:
-    """``include/limits.h``: servo ranges from the requirements, and the report period."""
-    lines = [
-        HEADER,
-        "#pragma once",
-        "// Shadows the C library header of the same name: include it first.",
-        "#include_next <limits.h>",
-        "",
-    ]
+    """``include/vc_limits.h``: servo ranges from the commanded ranges, and the report
+    period."""
+    lines = [HEADER, "#pragma once", ""]
     for servo in inputs.servos:
-        source = ", ".join(servo.requirement_ids) or "no requirement: full servo travel"
         name = _macro(servo.name)
-        lines.append(f"// {servo.component_id} range from {source}")
+        lines.append(
+            f"// {servo.component_id} range from {servo.range_port_id}.command_range; "
+            "rest is its middle"
+        )
         lines.append(f"#define LIMIT_{name}_MIN_DEG {servo.min_deg}")
         lines.append(f"#define LIMIT_{name}_MAX_DEG {servo.max_deg}")
         lines.append(f"#define LIMIT_{name}_REST_DEG {servo.rest_deg}")
@@ -132,7 +129,7 @@ def main_cpp(inputs: FirmwareInputs, templates: dict[str, PeripheralTemplate]) -
 def test_main_cpp(inputs: FirmwareInputs) -> str:
     """The Unity tests: the generic parser tests plus a clamp test per servo.
 
-    The expected values are literals from the model, so a test fails if ``limits.h``
+    The expected values are literals from the model, so a test fails if ``vc_limits.h``
     and the model disagree, and a changed range is proven by a changed test.
     """
     tests: list[str] = []
@@ -175,7 +172,7 @@ def project_files(
     files = {
         "platformio.ini": platformio_ini(inputs),
         "include/pins.h": pins_h(inputs),
-        "include/limits.h": limits_h(inputs),
+        "include/vc_limits.h": limits_h(inputs),
         "src/main.cpp": main_cpp(inputs, templates),
         "lib/control/src/control.h": _static("control.h"),
         "lib/control/src/control.cpp": _static("control.cpp"),

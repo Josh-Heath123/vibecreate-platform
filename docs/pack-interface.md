@@ -1,7 +1,7 @@
 # Capability pack interface
 
-Status: draft v0.4 (TASK-0005: findings from a generator's artefacts step). Finalised in
-Phase 1. Decisions: ADR-0006, ADR-0007, ADR-0008.
+Status: draft v0.5 (TASK-0006: net roles, range specs, process kind specs, `linked`).
+Finalised in Phase 1. Decisions: ADR-0006, ADR-0007, ADR-0008, ADR-0009, ADR-0011.
 
 A capability pack is a Python package under `src/vibecreate/packs/<name>/` that
 registers its capabilities through one function:
@@ -23,10 +23,10 @@ Registering a name that already exists is an error at registration time.
 | Call | Registers |
 | --- | --- |
 | `component_kind(name, properties=...)` | A component kind with a property spec |
-| `process_kind(name, ...)` | A process kind |
+| `process_kind(name, properties=..., description="")` | A process kind with a property spec for its parameters, checked like a component kind's (`process.missing_value`, `process.value_type`, `process.value_dimension`, `process.unknown_value`) |
 | `port_type(name, domain, properties=..., max_connections=None)` | A port type. Domain lives here, not on ports |
 | `connection_type(name, domains, propagation="boundary" or "coupled", coupled_properties=())` | A connection type |
-| `net_type(name, member_port_types, propagation=..., coupled_properties=(), validator=None)` | A net type and optional validator over all members |
+| `net_type(name, member_port_types, propagation=..., coupled_properties=(), validator=None, roles=None)` | A net type, the roles its members play (`NetRoleSpec`) and an optional validator over all members |
 | `compatibility_rule(port_type_a, port_type_b, rule)` | A rule for an unordered pair of port types |
 | `validator(name, fn)` | A whole-model validator: `fn(version, ctx) -> list[Finding]` |
 | `generator(name, spec)` | A generator (below), found by core by name |
@@ -34,6 +34,21 @@ Registering a name that already exists is an error at registration time.
 Rules receive a read-only context (`ConnectionContext`: the connection, both components,
 both ports and their specs, the version; `NetContext` similarly for nets). Rules only run
 on ports that already passed their property spec.
+
+A `PropertySpec` has a `kind`: `quantity` or `range` (both need a `dimension`),
+`string`, `number` or `boolean`. A `range` value is a `QuantityRange` (`min..max`).
+
+**Net roles** (ADR-0009): `roles` maps a role name, local to the net type, to
+`NetRoleSpec(port_types=None, min_members=0, max_members=None)`. A role's `port_types`
+must be member port types, and `min_members <= max_members`, or registration raises
+`RegistryError`. Core checks every member's role and the counts before the net validator
+runs, so a validator sees valid roles: `ctx.members_with_role(role)` returns the members
+(each a `NetPort` with `port`, `component`, `spec` and `role`), `ctx.role_of(port_id)` a
+member's role. Store relationships as roles, never as net parameters holding port IDs.
+
+**Following edges**: `linked(version, node_id, edge_type, direction="out" | "in")` (in
+`core.model.project`) returns the linked nodes in ID order. Use it instead of looping over
+`version.edges`.
 
 ## Generators (implemented, TASK-0004)
 
@@ -55,7 +70,9 @@ adds or updates an Artefact node per draft, with a `represents` edge to the comp
 the file is a model of and a `generated_from` edge carrying `input_version` to every node
 the file was made from. A draft's `inputs` name those nodes: a subset of what `read`
 returned (anything else is `generator.bad_draft`), or `None` for all of it. Declaring
-inputs per file keeps one part's files fresh when only another part changes. It never applies the change set. Failures are
+inputs per file keeps one part's files fresh when only another part changes. On a rerun
+an existing `generated_from` edge whose input changed gets an `UpdateEdge` with the new
+`input_version`. It never applies the change set. Failures are
 findings (`generator.*`, `pack.rule_failed` for a generator part that raised, or the
 generator's own findings from `artefacts`).
 
@@ -71,7 +88,7 @@ non-zero exit, a timeout or rejected output mean the job itself could not run:
 
 - Artefact IDs are stable: `art_<generator>__<node>__<file>` (non-alphanumerics become
   `_`), so regenerating updates the same nodes. Only edges whose `input_version` changed
-  are replaced.
+  are updated (UpdateEdge); edges to nodes no longer read are removed.
 - `Artefact.path` is the store key. Core sets two parameters on every generated
   artefact: `sha256` and `file` (the name in the job's output). A draft may not set
   them. The node a draft belongs to must be a component; it becomes the target of the
@@ -104,8 +121,12 @@ shared vocabulary too:
 | `electrical.gpio` port | `gpio` (int), `digital_out`, `pwm`, `adc`, `input_only`, `strapping` (bool), `logic_level` (Voltage) | A pin and its capabilities, from the board file |
 | MCU component | `firmware_platform`, `firmware_board`, `firmware_framework` (str) | How to build firmware for it (PlatformIO) |
 | `electrical.pwm_input` port | `protocol` (str, optional) | Signal convention; `servo` is an RC servo |
+| `electrical.pwm_input` port | `command_range` (range of Angle, optional) | The commanded range: the angles the input will be driven across. The firmware clamps to it; a servo without one is `firmware.input_missing`, one outside the servo's 0 to 180° travel `firmware.range_outside_travel` |
 | `electrical.i2c_target` port | `address` (int), `device` (str, optional) | Bus address and device type (e.g. `sht31`) |
-| `electrical.i2c_bus` net | `sda`, `scl` (str) | The IDs of the member GPIO ports used as SDA and SCL |
+| `electrical.i2c_bus` net | member roles `sda`, `scl` (exactly one GPIO each), `target` (I2C targets) | Which member pins are the data and clock lines |
+
+`fdm.print` processes declare `printer_profile` (str, required), `layer_height` (Length)
+and `infill_percent` (number).
 
 ## Failure handling
 
@@ -136,7 +157,7 @@ guide-step templates. Their interfaces are designed when the first pack needs th
   validator.
 - `electronics`: board files (JSON), the MCU board, supply and regulator kinds, the
   electrical port, connection and net types with their rules (supply voltage, logic
-  level, GPIO output capability, I2C SDA/SCL and addresses, rail current budget) and the
+  level, GPIO output capability, I2C bus roles and addresses, rail current budget) and the
   `electronics.pins` validator (strapping pins, ports that disagree with their board).
 - `firmware`: the `firmware.module` kind and the `firmware.platformio` generator (a
   PlatformIO project from templates, compiled and host-tested in the firmware image).

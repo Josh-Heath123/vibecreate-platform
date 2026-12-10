@@ -37,7 +37,7 @@ def pin_checks(boards: Boards) -> ModelCheck:
 
 def _wired_ports(version: ProjectVersion) -> set[str]:
     wired = {p for c in version.connections() for p in (c.port_a, c.port_b)}
-    return wired | {p for n in version.nets() for p in n.members}
+    return wired | {p for n in version.nets() for p in n.port_ids}
 
 
 def _strapping(version: ProjectVersion, ctx: ValidatorContext) -> list[Finding]:
